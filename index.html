@@ -1,0 +1,1134 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Painel Vendas Internas</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js">
+function titleCaseName(v){ return String(v||'').toLowerCase().split(' ').filter(Boolean).map(s=>s.charAt(0).toUpperCase()+s.slice(1)).join(' '); }
+function monthAbbrPtFromDateValues(values){
+  const map={1:'Jan',2:'Fev',3:'Mar',4:'Abr',5:'Mai',6:'Jun',7:'Jul',8:'Ago',9:'Set',10:'Out',11:'Nov',12:'Dez'};
+  const counts={};
+  values.forEach(v=>{
+    if(!v) return;
+    const d = new Date(v);
+    if(!isNaN(d)) counts[d.getMonth()+1]=(counts[d.getMonth()+1]||0)+1;
+  });
+  const keys=Object.keys(counts).map(Number).sort((a,b)=>a-b);
+  return {labels:keys.map(k=>map[k]), values:keys.map(k=>counts[k])};
+}
+function parseFunilWorkbook(wb){
+  const ws = wb.Sheets['FUNIL 2026'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {defval:''}).filter(r=>r['CLIENTE']);
+  const monthKeys=['jan/26','fev/26','mar/26','abr/26','mai/26','jun/26','jul/26','ago/26','set/26','out/26','nov/26','dez/26'];
+  const monthLabels=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+  const normStatus=s=>{ s=String(s||'').toUpperCase().trim(); if(s.includes('FECH')) return 'FECHADO'; if(s.includes('PERD')) return 'PERDIDO'; if(s.includes('ANDAMENTO')) return 'EM ANDAMENTO'; if(s.includes('NÃO')||s.includes('NAO')||s.includes('INICI')) return 'NÃO INICIADO'; return s||'NÃO INICIADO'; };
+  const parsed=rows.map(r=>({
+    consultora:String(r['ESP. VENDAS | CONSULTOR INTERNO']||'NÃO INFORMADO').replaceAll('_',' '),
+    dataCotacao:r['DT INÍCIO COTAÇÃO'] ? new Date(r['DT INÍCIO COTAÇÃO']).toISOString().slice(0,10) : '',
+    linha:String(r['LINHA']||'NÃO INFORMADO'),
+    etapa:String(r['ETAPAS DO FUNIL']||'NÃO INFORMADO'),
+    status:normStatus(r['STATUS']),
+    mes:String(r['MÊS INÍCIO COTAÇÃO']||'').toLowerCase().trim(),
+    canal:String(r['CANAL']||'NÃO INFORMADO'),
+    cliente:String(r['CLIENTE']||'NÃO INFORMADO'),
+    volCotado:Number(r['VOLUME COTADO']||0),
+    volFechado:Number(r['VOLUME FECHADO']||0),
+  }));
+  const countBy=(key)=>Object.entries(parsed.reduce((a,r)=>(a[r[key]]=(a[r[key]]||0)+1,a),{})).sort((a,b)=>b[1]-a[1]);
+  const sumBy=(key,val)=>Object.entries(parsed.reduce((a,r)=>(a[r[key]]=(a[r[key]]||0)+Number(r[val]||0),a),{})).sort((a,b)=>b[1]-a[1]);
+  const total=parsed.length, fechados=parsed.filter(r=>r.status==='FECHADO').length, em_andamento=parsed.filter(r=>r.status==='EM ANDAMENTO').length, nao_iniciado=parsed.filter(r=>r.status==='NÃO INICIADO').length, perdido=parsed.filter(r=>r.status==='PERDIDO').length;
+  const cotado=parsed.reduce((a,r)=>a+r.volCotado,0), fechado_volume=parsed.reduce((a,r)=>a+r.volFechado,0);
+  const conv=total?(fechados/total)*100:0, conv_vol=cotado?(fechado_volume/cotado)*100:0;
+  const canais=countBy('canal'), consultor=countBy('consultora'), linhas=sumBy('linha','volCotado'), stages=countBy('etapa');
+  const monthVals=monthKeys.map(m=>parsed.filter(r=>r.mes===m).length);
+  const topClientes = Object.values(parsed.reduce((a,r)=>{ a[r.cliente]=a[r.cliente]||{CLIENTE:r.cliente,'VOLUME COTADO':0,'VOLUME FECHADO':0}; a[r.cliente]['VOLUME COTADO']+=r.volCotado; a[r.cliente]['VOLUME FECHADO']+=r.volFechado; return a; },{})).sort((a,b)=>b['VOLUME COTADO']-a['VOLUME COTADO']).slice(0,10);
+  return {
+    rows:parsed,
+    metrics:{total,fechados,em_andamento,nao_iniciado,perdido,cotado,fechado_volume,conv,conv_vol},
+    data:{
+      months:{labels:monthLabels, values:monthVals},
+      stages:{labels:stages.map(x=>x[0]), values:stages.map(x=>x[1])},
+      consultor:{labels:consultor.slice(0,8).map(x=>x[0]), values:consultor.slice(0,8).map(x=>x[1])},
+      linhas:{labels:linhas.slice(0,6).map(x=>x[0]), values:linhas.slice(0,6).map(x=>x[1])},
+      canais:{labels:canais.map(x=>x[0]), values:canais.map(x=>x[1])},
+      top_clientes:topClientes,
+      top_month:{label:monthLabels[monthVals.indexOf(Math.max(...monthVals))]||'-', value:Math.max(...monthVals,0)},
+      top_linha:{label:linhas[0]?.[0]||'-', value:linhas[0]?.[1]||0},
+      top_canal:{label:canais[0]?.[0]||'-', value:canais[0]?.[1]||0},
+      top_consultor:{label:consultor[0]?.[0]||'-', value:consultor[0]?.[1]||0}
+    }
+  };
+}
+function parseNovosWorkbook(wb){
+  const ws = wb.Sheets['Clientes Cockpit'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {defval:''}).filter(r=>String(r['Codigo']||'').toLowerCase()!=='codigo');
+  const allowed=new Set(['THALIA APARECIDA BATISTA','SEMIRAMIS DE OLIVEIRA','PAULA CAETANO ALMEIDA LEAL']);
+  const base=rows.filter(r=>allowed.has(String(r['Esp. Vendas']||'').toUpperCase().trim()));
+  const monthOrder=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+  const monthLabels=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+  const months=monthOrder.map(m=>base.filter(r=>String(r['Mês']||'').toLowerCase().trim()===m).length);
+  const consultorEntries=Object.entries(base.reduce((a,r)=>{const k=titleCaseName(r['Esp. Vendas']); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  return {
+    metrics:{
+      total:base.length,
+      top_consultor:consultorEntries[0]?.[0]||'-',
+      top_consultor_qtd:consultorEntries[0]?.[1]||0,
+      top_month:{label:monthLabels[months.indexOf(Math.max(...months))]||'-', value:Math.max(...months,0)}
+    },
+    data:{
+      months:{labels:monthLabels, values:months},
+      consultor:{labels:consultorEntries.map(x=>x[0]), values:consultorEntries.map(x=>x[1])}
+    }
+  };
+}
+function parseSoloWorkbook(wb){
+  const ws = wb.Sheets['Registro'] || wb.Sheets[wb.SheetNames[0]];
+  let rows = XLSX.utils.sheet_to_json(ws, {defval:''});
+  if(rows.length && rows[0]['Cliente']==='Cliente') rows = rows.slice(1);
+  rows = rows.filter(r=>r['Cliente']);
+  const month = monthAbbrPtFromDateValues(rows.map(r=>r['Data da Análise']));
+  const statusEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Status da Venda (Em andamento/Fechada/Perdida)']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const respEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Consultor(a)']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const prodEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Produto Recomendado']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  return {
+    metrics:{
+      total:rows.length,
+      concluidas:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('FECH')).length,
+      em_andamento:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('ANDAMENTO')).length,
+      perdidas:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('PERD')).length,
+      produto_top:prodEntries[0]?.[0]||'-',
+      produto_top_qtd:prodEntries[0]?.[1]||0
+    },
+    data:{
+      months:month,
+      status:{labels:statusEntries.map(x=>x[0]), values:statusEntries.map(x=>x[1])},
+      resp:{labels:respEntries.map(x=>x[0]), values:respEntries.map(x=>x[1])},
+      prod:{labels:prodEntries.map(x=>x[0]), values:prodEntries.map(x=>x[1])}
+    }
+  };
+}
+function parseLeadsWorkbook(wb){
+  const ws = wb.Sheets['Planilha1'] || wb.Sheets[wb.SheetNames[0]];
+  let rows = XLSX.utils.sheet_to_json(ws, {defval:''});
+  if(rows.length && rows[0]['Nº']==='Nº') rows = rows.slice(1);
+  rows = rows.filter(r=>r['Nº']);
+  rows.forEach(r=>{ if(String(r['CONSULTOR ']||'').trim().toUpperCase()==='MADU') r['CONSULTOR ']='Thalia'; });
+  const month = monthAbbrPtFromDateValues(rows.map(r=>r['DATA DO CONTATO']));
+  const statusEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['NEGÓCIO FECHADO']||'').trim().toUpperCase()==='SIM' ? 'Convertido' : 'Em aberto'; a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const canalEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['CANAL ']||'NÃO INFORMADO').trim(); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const respEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['CONSULTOR ']||'NÃO INFORMADO').trim(); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const quentes = rows.filter(r=>/COTAÇÃO|RETORNO|INTERESSE/i.test(String(r['OBSERVAÇÕES DO CONTATO FEITO']||''))).length;
+  const convertidos = rows.filter(r=>String(r['NEGÓCIO FECHADO']||'').trim().toUpperCase()==='SIM').length;
+  return {
+    metrics:{
+      total:rows.length,
+      quentes,
+      convertidos,
+      abertos:rows.length-convertidos,
+      top_canal:canalEntries[0]?.[0]||'-',
+      top_canal_qtd:canalEntries[0]?.[1]||0
+    },
+    data:{
+      months:month,
+      status:{labels:statusEntries.map(x=>x[0]), values:statusEntries.map(x=>x[1])},
+      canal:{labels:canalEntries.slice(0,8).map(x=>x[0]), values:canalEntries.slice(0,8).map(x=>x[1])},
+      resp:{labels:respEntries.slice(0,8).map(x=>x[0]), values:respEntries.slice(0,8).map(x=>x[1])}
+    }
+  };
+}
+const MODULE_STORAGE_PREFIX='painel-vendas-internas::module::';
+function getModuleStorageKey(module){ return MODULE_STORAGE_PREFIX + module; }
+function arrayBufferToBase64(buffer){ let binary=''; const bytes=new Uint8Array(buffer); const chunk=0x8000; for(let i=0;i<bytes.length;i+=chunk){ binary+=String.fromCharCode(...bytes.subarray(i,i+chunk)); } return btoa(binary); }
+function base64ToUint8Array(base64){ const binary=atob(base64); const bytes=new Uint8Array(binary.length); for(let i=0;i<binary.length;i++){ bytes[i]=binary.charCodeAt(i); } return bytes; }
+function persistWorkbookForModule(module, fileName, buffer){ try{ localStorage.setItem(getModuleStorageKey(module), JSON.stringify({ fileName:fileName||'planilha.xlsx', savedAt:new Date().toISOString(), base64:arrayBufferToBase64(buffer) })); }catch(err){ console.warn('Não foi possível salvar a planilha localmente.', err); } }
+function restorePersistedModuleWorkbooks(){ ['funil','novos','solo','leads','ocorrencias'].forEach(module=>{ try{ const raw=localStorage.getItem(getModuleStorageKey(module)); if(!raw) return; const saved=JSON.parse(raw); if(!saved?.base64) return; const bytes=base64ToUint8Array(saved.base64); const wb=XLSX.read(bytes,{type:'array', cellDates:true}); processWorkbookUpload(module, wb, {persist:false}); }catch(err){ console.warn('Não foi possível restaurar a última planilha do módulo ' + module + '.', err); } }); }
+
+function updateHomeModuleCard(module, values){
+  const card=document.querySelector(`.home-card[data-open="${module}"]`);
+  if(!card) return;
+  const strongs=card.querySelectorAll('.home-metric strong');
+  values.forEach((v,i)=>{ if(strongs[i]) strongs[i].textContent=v; });
+}
+function renderHomeSummary(){
+  updateHomeModuleCard('funil', [pct(DATA.funilMetrics.conv), DATA.funilMetrics.fechados, DATA.funilData.top_canal.label]);
+  updateHomeModuleCard('novos', [DATA.novosMetrics.total, DATA.novosMetrics.mar ?? DATA.novosMetrics.top_month.value, (DATA.novosMetrics.top_consultor||'-').split(' ')[0]]);
+  updateHomeModuleCard('solo', [DATA.soloMetrics.total, DATA.soloMetrics.em_andamento, DATA.soloMetrics.produto_top]);
+  updateHomeModuleCard('leads', [DATA.leadsMetrics.total, DATA.leadsMetrics.convertidos, DATA.leadsMetrics.top_canal]);
+  const side=document.querySelectorAll('.home-side-card');
+  if(side[0]) side[0].querySelector('.v').textContent=pct(DATA.funilMetrics.conv);
+  if(side[1]) side[1].querySelector('.v').textContent=DATA.leadsMetrics.total;
+  if(side[2]) side[2].querySelector('.v').textContent=DATA.novosMetrics.total;
+  if(side[3]) side[3].querySelector('.v').textContent=DATA.soloMetrics.total;
+}
+function applyFunilUpload(parsed){
+  DATA.funilRows = parsed.rows;
+  DATA.funilMetrics.total = parsed.metrics.total;
+  DATA.funilMetrics.fechados = parsed.metrics.fechados;
+  DATA.funilMetrics.em_andamento = parsed.metrics.em_andamento;
+  DATA.funilMetrics.nao_iniciado = parsed.metrics.nao_iniciado;
+  DATA.funilMetrics.perdido = parsed.metrics.perdido;
+  DATA.funilMetrics.cotado = parsed.metrics.cotado;
+  DATA.funilMetrics.fechado_volume = parsed.metrics.fechado_volume;
+  DATA.funilMetrics.conv = parsed.metrics.conv;
+  DATA.funilMetrics.conv_vol = parsed.metrics.conv_vol;
+  DATA.funilData = parsed.data;
+  fillFunilFilters();
+  clearFunilFilters();
+  renderHomeSummary();
+  if(document.getElementById('view-funil')?.style.display==='block'){ refreshFunil('NÃO INICIADO'); }
+}
+function applyNovosUpload(parsed){
+  Object.assign(DATA.novosMetrics, parsed.metrics);
+  DATA.novosData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-novos');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.novosMetrics.total;
+  if(kpis[1]){ kpis[1].querySelector('.value').textContent=DATA.novosMetrics.top_consultor; kpis[1].querySelector('.sub').textContent=`${DATA.novosMetrics.top_consultor_qtd} aberturas`; }
+  if(kpis[2]){ kpis[2].querySelector('.value').textContent=DATA.novosMetrics.top_month.label; kpis[2].querySelector('.sub').textContent=`${DATA.novosMetrics.top_month.value} aberturas`; }
+  if(window.novosMonthChart){ window.novosMonthChart.data.labels=DATA.novosData.months.labels; window.novosMonthChart.data.datasets[0].data=DATA.novosData.months.values; window.novosMonthChart.update(); }
+  if(window.novosConsultorChart){ window.novosConsultorChart.data.labels=DATA.novosData.consultor.labels; window.novosConsultorChart.data.datasets[0].data=DATA.novosData.consultor.values; window.novosConsultorChart.update(); }
+}
+function applySoloUpload(parsed){
+  Object.assign(DATA.soloMetrics, parsed.metrics);
+  DATA.soloData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-solo');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.soloMetrics.total;
+  if(kpis[1]) kpis[1].querySelector('.value').textContent=DATA.soloMetrics.em_andamento;
+  if(kpis[2]) kpis[2].querySelector('.value').textContent=DATA.soloMetrics.concluidas;
+  if(kpis[3]) kpis[3].querySelector('.value').textContent=DATA.soloMetrics.perdidas;
+  if(kpis[4]){ kpis[4].querySelector('.value').textContent=DATA.soloMetrics.produto_top; kpis[4].querySelector('.sub').textContent=`${DATA.soloMetrics.produto_top_qtd} análises`; }
+  if(window.soloStatusChart){ window.soloStatusChart.data.labels=DATA.soloData.status.labels; window.soloStatusChart.data.datasets[0].data=DATA.soloData.status.values; window.soloStatusChart.update(); }
+  if(window.soloMonthChart){ window.soloMonthChart.data.labels=DATA.soloData.months.labels; window.soloMonthChart.data.datasets[0].data=DATA.soloData.months.values; window.soloMonthChart.update(); }
+  if(window.soloRespChart){ window.soloRespChart.data.labels=DATA.soloData.resp.labels; window.soloRespChart.data.datasets[0].data=DATA.soloData.resp.values; window.soloRespChart.update(); }
+  if(window.soloProdChart){ window.soloProdChart.data.labels=DATA.soloData.prod.labels; window.soloProdChart.data.datasets[0].data=DATA.soloData.prod.values; window.soloProdChart.update(); }
+}
+function applyLeadsUpload(parsed){
+  Object.assign(DATA.leadsMetrics, parsed.metrics);
+  DATA.leadsData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-leads');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.leadsMetrics.total;
+  if(kpis[1]) kpis[1].querySelector('.value').textContent=DATA.leadsMetrics.quentes;
+  if(kpis[2]) kpis[2].querySelector('.value').textContent=DATA.leadsMetrics.convertidos;
+  if(kpis[3]) kpis[3].querySelector('.value').textContent=DATA.leadsMetrics.abertos;
+  if(kpis[4]){ kpis[4].querySelector('.value').textContent=DATA.leadsMetrics.top_canal; kpis[4].querySelector('.sub').textContent=`${DATA.leadsMetrics.top_canal_qtd} leads`; }
+  if(window.leadMonthChart){ window.leadMonthChart.data.labels=DATA.leadsData.months.labels; window.leadMonthChart.data.datasets[0].data=DATA.leadsData.months.values; window.leadMonthChart.update(); }
+  if(window.leadStatusChart){ window.leadStatusChart.data.labels=DATA.leadsData.status.labels; window.leadStatusChart.data.datasets[0].data=DATA.leadsData.status.values; window.leadStatusChart.update(); }
+  if(window.leadCanalChart){ window.leadCanalChart.data.labels=DATA.leadsData.canal.labels; window.leadCanalChart.data.datasets[0].data=DATA.leadsData.canal.values; window.leadCanalChart.update(); }
+  if(window.leadRespChart){ window.leadRespChart.data.labels=DATA.leadsData.resp.labels; window.leadRespChart.data.datasets[0].data=DATA.leadsData.resp.values; window.leadRespChart.update(); }
+}
+function processWorkbookUpload(module, wb, options={}){
+  if(module==='funil') applyFunilUpload(parseFunilWorkbook(wb));
+  else if(module==='novos') applyNovosUpload(parseNovosWorkbook(wb));
+  else if(module==='solo') applySoloUpload(parseSoloWorkbook(wb));
+  else if(module==='leads') applyLeadsUpload(parseLeadsWorkbook(wb));
+  else if(module==='ocorrencias') alert('Planilha de ocorrências carregada. O card já está preparado para a próxima integração.');
+}
+document.querySelectorAll('[data-module-upload]').forEach(btn=>{
+  btn.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    const input = document.querySelector(`[data-module-input="${btn.dataset.moduleUpload}"]`);
+    if(input) input.click();
+  });
+});
+document.querySelectorAll('[data-module-input]').forEach(input=>{
+  input.addEventListener('change', async ()=>{
+    const file=input.files && input.files[0];
+    if(!file) return;
+    const buffer=await file.arrayBuffer();
+    const wb=XLSX.read(buffer,{type:'array', cellDates:true});
+    processWorkbookUpload(input.dataset.moduleInput, wb, {persist:true});
+    persistWorkbookForModule(input.dataset.moduleInput, file.name, buffer);
+    input.value='';
+  });
+});
+restorePersistedModuleWorkbooks();
+renderHomeSummary();
+
+</script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js">
+function titleCaseName(v){ return String(v||'').toLowerCase().split(' ').filter(Boolean).map(s=>s.charAt(0).toUpperCase()+s.slice(1)).join(' '); }
+function monthAbbrPtFromDateValues(values){
+  const map={1:'Jan',2:'Fev',3:'Mar',4:'Abr',5:'Mai',6:'Jun',7:'Jul',8:'Ago',9:'Set',10:'Out',11:'Nov',12:'Dez'};
+  const counts={};
+  values.forEach(v=>{
+    if(!v) return;
+    const d = new Date(v);
+    if(!isNaN(d)) counts[d.getMonth()+1]=(counts[d.getMonth()+1]||0)+1;
+  });
+  const keys=Object.keys(counts).map(Number).sort((a,b)=>a-b);
+  return {labels:keys.map(k=>map[k]), values:keys.map(k=>counts[k])};
+}
+function parseFunilWorkbook(wb){
+  const ws = wb.Sheets['FUNIL 2026'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {defval:''}).filter(r=>r['CLIENTE']);
+  const monthKeys=['jan/26','fev/26','mar/26','abr/26','mai/26','jun/26','jul/26','ago/26','set/26','out/26','nov/26','dez/26'];
+  const monthLabels=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+  const normStatus=s=>{ s=String(s||'').toUpperCase().trim(); if(s.includes('FECH')) return 'FECHADO'; if(s.includes('PERD')) return 'PERDIDO'; if(s.includes('ANDAMENTO')) return 'EM ANDAMENTO'; if(s.includes('NÃO')||s.includes('NAO')||s.includes('INICI')) return 'NÃO INICIADO'; return s||'NÃO INICIADO'; };
+  const parsed=rows.map(r=>({
+    consultora:String(r['ESP. VENDAS | CONSULTOR INTERNO']||'NÃO INFORMADO').replaceAll('_',' '),
+    dataCotacao:r['DT INÍCIO COTAÇÃO'] ? new Date(r['DT INÍCIO COTAÇÃO']).toISOString().slice(0,10) : '',
+    linha:String(r['LINHA']||'NÃO INFORMADO'),
+    etapa:String(r['ETAPAS DO FUNIL']||'NÃO INFORMADO'),
+    status:normStatus(r['STATUS']),
+    mes:String(r['MÊS INÍCIO COTAÇÃO']||'').toLowerCase().trim(),
+    canal:String(r['CANAL']||'NÃO INFORMADO'),
+    cliente:String(r['CLIENTE']||'NÃO INFORMADO'),
+    volCotado:Number(r['VOLUME COTADO']||0),
+    volFechado:Number(r['VOLUME FECHADO']||0),
+  }));
+  const countBy=(key)=>Object.entries(parsed.reduce((a,r)=>(a[r[key]]=(a[r[key]]||0)+1,a),{})).sort((a,b)=>b[1]-a[1]);
+  const sumBy=(key,val)=>Object.entries(parsed.reduce((a,r)=>(a[r[key]]=(a[r[key]]||0)+Number(r[val]||0),a),{})).sort((a,b)=>b[1]-a[1]);
+  const total=parsed.length, fechados=parsed.filter(r=>r.status==='FECHADO').length, em_andamento=parsed.filter(r=>r.status==='EM ANDAMENTO').length, nao_iniciado=parsed.filter(r=>r.status==='NÃO INICIADO').length, perdido=parsed.filter(r=>r.status==='PERDIDO').length;
+  const cotado=parsed.reduce((a,r)=>a+r.volCotado,0), fechado_volume=parsed.reduce((a,r)=>a+r.volFechado,0);
+  const conv=total?(fechados/total)*100:0, conv_vol=cotado?(fechado_volume/cotado)*100:0;
+  const canais=countBy('canal'), consultor=countBy('consultora'), linhas=sumBy('linha','volCotado'), stages=countBy('etapa');
+  const monthVals=monthKeys.map(m=>parsed.filter(r=>r.mes===m).length);
+  const topClientes = Object.values(parsed.reduce((a,r)=>{ a[r.cliente]=a[r.cliente]||{CLIENTE:r.cliente,'VOLUME COTADO':0,'VOLUME FECHADO':0}; a[r.cliente]['VOLUME COTADO']+=r.volCotado; a[r.cliente]['VOLUME FECHADO']+=r.volFechado; return a; },{})).sort((a,b)=>b['VOLUME COTADO']-a['VOLUME COTADO']).slice(0,10);
+  return {
+    rows:parsed,
+    metrics:{total,fechados,em_andamento,nao_iniciado,perdido,cotado,fechado_volume,conv,conv_vol},
+    data:{
+      months:{labels:monthLabels, values:monthVals},
+      stages:{labels:stages.map(x=>x[0]), values:stages.map(x=>x[1])},
+      consultor:{labels:consultor.slice(0,8).map(x=>x[0]), values:consultor.slice(0,8).map(x=>x[1])},
+      linhas:{labels:linhas.slice(0,6).map(x=>x[0]), values:linhas.slice(0,6).map(x=>x[1])},
+      canais:{labels:canais.map(x=>x[0]), values:canais.map(x=>x[1])},
+      top_clientes:topClientes,
+      top_month:{label:monthLabels[monthVals.indexOf(Math.max(...monthVals))]||'-', value:Math.max(...monthVals,0)},
+      top_linha:{label:linhas[0]?.[0]||'-', value:linhas[0]?.[1]||0},
+      top_canal:{label:canais[0]?.[0]||'-', value:canais[0]?.[1]||0},
+      top_consultor:{label:consultor[0]?.[0]||'-', value:consultor[0]?.[1]||0}
+    }
+  };
+}
+function parseNovosWorkbook(wb){
+  const ws = wb.Sheets['Clientes Cockpit'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {defval:''}).filter(r=>String(r['Codigo']||'').toLowerCase()!=='codigo');
+  const allowed=new Set(['THALIA APARECIDA BATISTA','SEMIRAMIS DE OLIVEIRA','PAULA CAETANO ALMEIDA LEAL']);
+  const base=rows.filter(r=>allowed.has(String(r['Esp. Vendas']||'').toUpperCase().trim()));
+  const monthOrder=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+  const monthLabels=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+  const months=monthOrder.map(m=>base.filter(r=>String(r['Mês']||'').toLowerCase().trim()===m).length);
+  const consultorEntries=Object.entries(base.reduce((a,r)=>{const k=titleCaseName(r['Esp. Vendas']); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  return {
+    metrics:{
+      total:base.length,
+      top_consultor:consultorEntries[0]?.[0]||'-',
+      top_consultor_qtd:consultorEntries[0]?.[1]||0,
+      top_month:{label:monthLabels[months.indexOf(Math.max(...months))]||'-', value:Math.max(...months,0)}
+    },
+    data:{
+      months:{labels:monthLabels, values:months},
+      consultor:{labels:consultorEntries.map(x=>x[0]), values:consultorEntries.map(x=>x[1])}
+    }
+  };
+}
+function parseSoloWorkbook(wb){
+  const ws = wb.Sheets['Registro'] || wb.Sheets[wb.SheetNames[0]];
+  let rows = XLSX.utils.sheet_to_json(ws, {defval:''});
+  if(rows.length && rows[0]['Cliente']==='Cliente') rows = rows.slice(1);
+  rows = rows.filter(r=>r['Cliente']);
+  const month = monthAbbrPtFromDateValues(rows.map(r=>r['Data da Análise']));
+  const statusEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Status da Venda (Em andamento/Fechada/Perdida)']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const respEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Consultor(a)']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const prodEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Produto Recomendado']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  return {
+    metrics:{
+      total:rows.length,
+      concluidas:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('FECH')).length,
+      em_andamento:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('ANDAMENTO')).length,
+      perdidas:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('PERD')).length,
+      produto_top:prodEntries[0]?.[0]||'-',
+      produto_top_qtd:prodEntries[0]?.[1]||0
+    },
+    data:{
+      months:month,
+      status:{labels:statusEntries.map(x=>x[0]), values:statusEntries.map(x=>x[1])},
+      resp:{labels:respEntries.map(x=>x[0]), values:respEntries.map(x=>x[1])},
+      prod:{labels:prodEntries.map(x=>x[0]), values:prodEntries.map(x=>x[1])}
+    }
+  };
+}
+function parseLeadsWorkbook(wb){
+  const ws = wb.Sheets['Planilha1'] || wb.Sheets[wb.SheetNames[0]];
+  let rows = XLSX.utils.sheet_to_json(ws, {defval:''});
+  if(rows.length && rows[0]['Nº']==='Nº') rows = rows.slice(1);
+  rows = rows.filter(r=>r['Nº']);
+  rows.forEach(r=>{ if(String(r['CONSULTOR ']||'').trim().toUpperCase()==='MADU') r['CONSULTOR ']='Thalia'; });
+  const month = monthAbbrPtFromDateValues(rows.map(r=>r['DATA DO CONTATO']));
+  const statusEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['NEGÓCIO FECHADO']||'').trim().toUpperCase()==='SIM' ? 'Convertido' : 'Em aberto'; a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const canalEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['CANAL ']||'NÃO INFORMADO').trim(); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const respEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['CONSULTOR ']||'NÃO INFORMADO').trim(); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const quentes = rows.filter(r=>/COTAÇÃO|RETORNO|INTERESSE/i.test(String(r['OBSERVAÇÕES DO CONTATO FEITO']||''))).length;
+  const convertidos = rows.filter(r=>String(r['NEGÓCIO FECHADO']||'').trim().toUpperCase()==='SIM').length;
+  return {
+    metrics:{
+      total:rows.length,
+      quentes,
+      convertidos,
+      abertos:rows.length-convertidos,
+      top_canal:canalEntries[0]?.[0]||'-',
+      top_canal_qtd:canalEntries[0]?.[1]||0
+    },
+    data:{
+      months:month,
+      status:{labels:statusEntries.map(x=>x[0]), values:statusEntries.map(x=>x[1])},
+      canal:{labels:canalEntries.slice(0,8).map(x=>x[0]), values:canalEntries.slice(0,8).map(x=>x[1])},
+      resp:{labels:respEntries.slice(0,8).map(x=>x[0]), values:respEntries.slice(0,8).map(x=>x[1])}
+    }
+  };
+}
+const MODULE_STORAGE_PREFIX='painel-vendas-internas::module::';
+function getModuleStorageKey(module){ return MODULE_STORAGE_PREFIX + module; }
+function arrayBufferToBase64(buffer){ let binary=''; const bytes=new Uint8Array(buffer); const chunk=0x8000; for(let i=0;i<bytes.length;i+=chunk){ binary+=String.fromCharCode(...bytes.subarray(i,i+chunk)); } return btoa(binary); }
+function base64ToUint8Array(base64){ const binary=atob(base64); const bytes=new Uint8Array(binary.length); for(let i=0;i<binary.length;i++){ bytes[i]=binary.charCodeAt(i); } return bytes; }
+function persistWorkbookForModule(module, fileName, buffer){ try{ localStorage.setItem(getModuleStorageKey(module), JSON.stringify({ fileName:fileName||'planilha.xlsx', savedAt:new Date().toISOString(), base64:arrayBufferToBase64(buffer) })); }catch(err){ console.warn('Não foi possível salvar a planilha localmente.', err); } }
+function restorePersistedModuleWorkbooks(){ ['funil','novos','solo','leads','ocorrencias'].forEach(module=>{ try{ const raw=localStorage.getItem(getModuleStorageKey(module)); if(!raw) return; const saved=JSON.parse(raw); if(!saved?.base64) return; const bytes=base64ToUint8Array(saved.base64); const wb=XLSX.read(bytes,{type:'array', cellDates:true}); processWorkbookUpload(module, wb, {persist:false}); }catch(err){ console.warn('Não foi possível restaurar a última planilha do módulo ' + module + '.', err); } }); }
+
+function updateHomeModuleCard(module, values){
+  const card=document.querySelector(`.home-card[data-open="${module}"]`);
+  if(!card) return;
+  const strongs=card.querySelectorAll('.home-metric strong');
+  values.forEach((v,i)=>{ if(strongs[i]) strongs[i].textContent=v; });
+}
+function renderHomeSummary(){
+  updateHomeModuleCard('funil', [pct(DATA.funilMetrics.conv), DATA.funilMetrics.fechados, DATA.funilData.top_canal.label]);
+  updateHomeModuleCard('novos', [DATA.novosMetrics.total, DATA.novosMetrics.mar ?? DATA.novosMetrics.top_month.value, (DATA.novosMetrics.top_consultor||'-').split(' ')[0]]);
+  updateHomeModuleCard('solo', [DATA.soloMetrics.total, DATA.soloMetrics.em_andamento, DATA.soloMetrics.produto_top]);
+  updateHomeModuleCard('leads', [DATA.leadsMetrics.total, DATA.leadsMetrics.convertidos, DATA.leadsMetrics.top_canal]);
+  const side=document.querySelectorAll('.home-side-card');
+  if(side[0]) side[0].querySelector('.v').textContent=pct(DATA.funilMetrics.conv);
+  if(side[1]) side[1].querySelector('.v').textContent=DATA.leadsMetrics.total;
+  if(side[2]) side[2].querySelector('.v').textContent=DATA.novosMetrics.total;
+  if(side[3]) side[3].querySelector('.v').textContent=DATA.soloMetrics.total;
+}
+function applyFunilUpload(parsed){
+  DATA.funilRows = parsed.rows;
+  DATA.funilMetrics.total = parsed.metrics.total;
+  DATA.funilMetrics.fechados = parsed.metrics.fechados;
+  DATA.funilMetrics.em_andamento = parsed.metrics.em_andamento;
+  DATA.funilMetrics.nao_iniciado = parsed.metrics.nao_iniciado;
+  DATA.funilMetrics.perdido = parsed.metrics.perdido;
+  DATA.funilMetrics.cotado = parsed.metrics.cotado;
+  DATA.funilMetrics.fechado_volume = parsed.metrics.fechado_volume;
+  DATA.funilMetrics.conv = parsed.metrics.conv;
+  DATA.funilMetrics.conv_vol = parsed.metrics.conv_vol;
+  DATA.funilData = parsed.data;
+  fillFunilFilters();
+  clearFunilFilters();
+  renderHomeSummary();
+  if(document.getElementById('view-funil')?.style.display==='block'){ refreshFunil('NÃO INICIADO'); }
+}
+function applyNovosUpload(parsed){
+  Object.assign(DATA.novosMetrics, parsed.metrics);
+  DATA.novosData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-novos');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.novosMetrics.total;
+  if(kpis[1]){ kpis[1].querySelector('.value').textContent=DATA.novosMetrics.top_consultor; kpis[1].querySelector('.sub').textContent=`${DATA.novosMetrics.top_consultor_qtd} aberturas`; }
+  if(kpis[2]){ kpis[2].querySelector('.value').textContent=DATA.novosMetrics.top_month.label; kpis[2].querySelector('.sub').textContent=`${DATA.novosMetrics.top_month.value} aberturas`; }
+  if(window.novosMonthChart){ window.novosMonthChart.data.labels=DATA.novosData.months.labels; window.novosMonthChart.data.datasets[0].data=DATA.novosData.months.values; window.novosMonthChart.update(); }
+  if(window.novosConsultorChart){ window.novosConsultorChart.data.labels=DATA.novosData.consultor.labels; window.novosConsultorChart.data.datasets[0].data=DATA.novosData.consultor.values; window.novosConsultorChart.update(); }
+}
+function applySoloUpload(parsed){
+  Object.assign(DATA.soloMetrics, parsed.metrics);
+  DATA.soloData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-solo');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.soloMetrics.total;
+  if(kpis[1]) kpis[1].querySelector('.value').textContent=DATA.soloMetrics.em_andamento;
+  if(kpis[2]) kpis[2].querySelector('.value').textContent=DATA.soloMetrics.concluidas;
+  if(kpis[3]) kpis[3].querySelector('.value').textContent=DATA.soloMetrics.perdidas;
+  if(kpis[4]){ kpis[4].querySelector('.value').textContent=DATA.soloMetrics.produto_top; kpis[4].querySelector('.sub').textContent=`${DATA.soloMetrics.produto_top_qtd} análises`; }
+  if(window.soloStatusChart){ window.soloStatusChart.data.labels=DATA.soloData.status.labels; window.soloStatusChart.data.datasets[0].data=DATA.soloData.status.values; window.soloStatusChart.update(); }
+  if(window.soloMonthChart){ window.soloMonthChart.data.labels=DATA.soloData.months.labels; window.soloMonthChart.data.datasets[0].data=DATA.soloData.months.values; window.soloMonthChart.update(); }
+  if(window.soloRespChart){ window.soloRespChart.data.labels=DATA.soloData.resp.labels; window.soloRespChart.data.datasets[0].data=DATA.soloData.resp.values; window.soloRespChart.update(); }
+  if(window.soloProdChart){ window.soloProdChart.data.labels=DATA.soloData.prod.labels; window.soloProdChart.data.datasets[0].data=DATA.soloData.prod.values; window.soloProdChart.update(); }
+}
+function applyLeadsUpload(parsed){
+  Object.assign(DATA.leadsMetrics, parsed.metrics);
+  DATA.leadsData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-leads');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.leadsMetrics.total;
+  if(kpis[1]) kpis[1].querySelector('.value').textContent=DATA.leadsMetrics.quentes;
+  if(kpis[2]) kpis[2].querySelector('.value').textContent=DATA.leadsMetrics.convertidos;
+  if(kpis[3]) kpis[3].querySelector('.value').textContent=DATA.leadsMetrics.abertos;
+  if(kpis[4]){ kpis[4].querySelector('.value').textContent=DATA.leadsMetrics.top_canal; kpis[4].querySelector('.sub').textContent=`${DATA.leadsMetrics.top_canal_qtd} leads`; }
+  if(window.leadMonthChart){ window.leadMonthChart.data.labels=DATA.leadsData.months.labels; window.leadMonthChart.data.datasets[0].data=DATA.leadsData.months.values; window.leadMonthChart.update(); }
+  if(window.leadStatusChart){ window.leadStatusChart.data.labels=DATA.leadsData.status.labels; window.leadStatusChart.data.datasets[0].data=DATA.leadsData.status.values; window.leadStatusChart.update(); }
+  if(window.leadCanalChart){ window.leadCanalChart.data.labels=DATA.leadsData.canal.labels; window.leadCanalChart.data.datasets[0].data=DATA.leadsData.canal.values; window.leadCanalChart.update(); }
+  if(window.leadRespChart){ window.leadRespChart.data.labels=DATA.leadsData.resp.labels; window.leadRespChart.data.datasets[0].data=DATA.leadsData.resp.values; window.leadRespChart.update(); }
+}
+function processWorkbookUpload(module, wb, options={}){
+  if(module==='funil') applyFunilUpload(parseFunilWorkbook(wb));
+  else if(module==='novos') applyNovosUpload(parseNovosWorkbook(wb));
+  else if(module==='solo') applySoloUpload(parseSoloWorkbook(wb));
+  else if(module==='leads') applyLeadsUpload(parseLeadsWorkbook(wb));
+  else if(module==='ocorrencias') alert('Planilha de ocorrências carregada. O card já está preparado para a próxima integração.');
+}
+document.querySelectorAll('[data-module-upload]').forEach(btn=>{
+  btn.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    const input = document.querySelector(`[data-module-input="${btn.dataset.moduleUpload}"]`);
+    if(input) input.click();
+  });
+});
+document.querySelectorAll('[data-module-input]').forEach(input=>{
+  input.addEventListener('change', async ()=>{
+    const file=input.files && input.files[0];
+    if(!file) return;
+    const buffer=await file.arrayBuffer();
+    const wb=XLSX.read(buffer,{type:'array', cellDates:true});
+    processWorkbookUpload(input.dataset.moduleInput, wb, {persist:true});
+    persistWorkbookForModule(input.dataset.moduleInput, file.name, buffer);
+    input.value='';
+  });
+});
+restorePersistedModuleWorkbooks();
+renderHomeSummary();
+
+</script>
+<style>
+:root{--bg:#f4f7f4;--panel:#ffffff;--panel2:#fbfdfb;--text:#163226;--muted:#6a7a70;--line:rgba(15,95,42,.10);--g900:#0a4a21;--g800:#0f5f2a;--g700:#1d7a39;--g600:#2f8f3a;--g500:#45a55a;--g400:#84c96a;--soft:#edf6ef;--good:#179c52;--warn:#d5a100;--bad:#d64c4c;--shadow-lg:0 26px 64px rgba(7,42,21,.10);--shadow-md:0 14px 30px rgba(7,42,21,.08);--shadow-sm:0 8px 18px rgba(7,42,21,.06)}
+*{box-sizing:border-box}html,body{margin:0;padding:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:radial-gradient(circle at top right, rgba(132,201,106,.08), transparent 20%),linear-gradient(180deg,#f1f6f2 0%,#f8fbf9 100%);color:var(--text)}body{min-height:100vh}
+.app{max-width:1600px;margin:0 auto;padding:18px}
+.header{background:linear-gradient(135deg,var(--g900),var(--g800) 45%,var(--g700));border-radius:28px;padding:18px 24px;color:#fff;box-shadow:var(--shadow-lg);margin-bottom:16px}
+.header h1{margin:0;font-size:28px;letter-spacing:-.03em}
+.screen{display:none}.screen.active{display:block}
+.home-hero{position:relative;overflow:hidden;background:linear-gradient(135deg,#ffffff 0%,#f6fbf7 52%,#eef7f0 100%);border:1px solid var(--line);border-radius:30px;padding:26px 28px;box-shadow:var(--shadow-lg);margin-bottom:18px}
+.home-hero:before,.home-hero:after{content:"";position:absolute;border-radius:50%;pointer-events:none}
+.home-hero:before{width:320px;height:320px;right:-80px;top:-120px;background:radial-gradient(circle, rgba(69,165,90,.16) 0%, rgba(69,165,90,0) 72%)}
+.home-hero:after{width:220px;height:220px;left:-70px;bottom:-90px;background:radial-gradient(circle, rgba(132,201,106,.12) 0%, rgba(132,201,106,0) 74%)}
+.home-hero-grid{position:relative;z-index:1;display:grid;grid-template-columns:1.4fr .9fr;gap:18px;align-items:stretch}
+.home-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin:0}
+.home-top h2{margin:0;font-size:34px;letter-spacing:-.04em;line-height:1.02}
+.home-top p{margin:10px 0 0;color:var(--muted);font-size:15px;line-height:1.6;max-width:760px}
+.home-badges{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.home-badge{padding:10px 14px;border-radius:999px;background:#fff;border:1px solid var(--line);font-size:12px;font-weight:800;color:var(--g800);box-shadow:var(--shadow-sm)}
+.home-side{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.home-side-card{background:linear-gradient(180deg,#ffffff,#f8fcf9);border:1px solid var(--line);border-radius:22px;padding:16px;box-shadow:var(--shadow-sm)}
+.home-side-card .k{font-size:11px;color:var(--muted);margin-bottom:8px}
+.home-side-card .v{font-size:28px;font-weight:900;letter-spacing:-.04em;color:var(--text)}
+.home-side-card .s{font-size:11px;color:var(--g700);margin-top:6px;font-weight:700}
+.home-grid{display:grid;grid-template-columns:repeat(12,1fr);gap:18px}
+.home-card{grid-column:span 4;appearance:none;border:none;text-align:left;background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:30px;padding:22px;box-shadow:var(--shadow-md);cursor:pointer;transition:transform .22s ease, box-shadow .22s ease, border-color .22s ease;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;min-height:250px}
+.home-card:nth-child(4), .home-card:nth-child(5){grid-column:span 6;}
+.home-card:hover{transform:translateY(-6px);box-shadow:0 24px 40px rgba(7,42,21,.12);border-color:rgba(47,143,58,.28)}
+.home-card:before{content:"";position:absolute;inset:0 0 auto 0;height:5px;background:linear-gradient(90deg,var(--g800),var(--g600),var(--g400))}
+.home-card:after{content:"";position:absolute;right:-30px;bottom:-35px;width:140px;height:140px;border-radius:50%;background:radial-gradient(circle, rgba(132,201,106,.14) 0%, rgba(132,201,106,0) 72%)}
+.home-card.accent{background:linear-gradient(145deg,#ffffff,#f4faf5)}
+.home-card-top{position:relative;z-index:1;display:flex;justify-content:space-between;gap:14px;align-items:flex-start;margin-bottom:18px}
+.home-card-title{font-size:24px;font-weight:900;letter-spacing:-.03em;line-height:1.08}
+.home-card-subtitle{font-size:13px;color:var(--muted);margin-top:8px;line-height:1.55;max-width:92%}
+.home-card-arrow{width:46px;height:46px;border-radius:16px;background:var(--soft);display:grid;place-items:center;color:var(--g800);font-size:22px;font-weight:900;box-shadow:inset 0 0 0 1px rgba(15,95,42,.06)}
+.home-metrics{position:relative;z-index:1;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.home-metric{background:rgba(248,252,249,.96);border:1px solid var(--line);border-radius:18px;padding:15px 15px;min-height:88px;box-shadow:var(--shadow-sm)}
+.home-metric.wide{grid-column:1/-1}
+.home-metric span{display:block;font-size:11px;color:var(--muted);margin-bottom:8px}
+.home-metric strong{font-size:30px;font-weight:900;letter-spacing:-.04em}
+.home-card-foot{position:relative;z-index:1;display:flex;justify-content:flex-end;margin-top:14px;font-size:12px;font-weight:800;color:var(--g700)}
+.detail-top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:14px}
+.back-btn{appearance:none;border:none;background:var(--soft);color:var(--g800);font-weight:800;border-radius:14px;padding:10px 14px;cursor:pointer}
+.detail-title h2{margin:0;font-size:26px} .detail-title p{margin:5px 0 0;color:var(--muted);font-size:13px}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px} .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:14px} .kpi-strip{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:14px}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:24px;padding:16px;box-shadow:var(--shadow-md)} .card-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px} .title{font-size:18px;font-weight:900} .subtitle{font-size:12px;color:var(--muted);line-height:1.45} .pill{padding:8px 12px;border-radius:999px;background:var(--soft);color:var(--g800);font-size:11px;font-weight:800}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:20px;padding:16px;box-shadow:var(--shadow-sm)} .kpi .label{font-size:11px;color:var(--muted);margin-bottom:8px} .kpi .value{font-size:28px;font-weight:900} .kpi .sub{font-size:11px;color:var(--g700);font-weight:700;margin-top:6px}
+.chart-wrap{position:relative;height:260px} .chart-wrap.compact{height:220px}
+.insight-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px} .insight{background:linear-gradient(180deg,#f8fcf9,#f3f8f4);border:1px solid var(--line);border-radius:18px;padding:14px} .insight .k{font-size:11px;color:var(--muted);margin-bottom:8px} .insight .v{font-size:23px;font-weight:900} .insight .s{font-size:11px;color:var(--muted);margin-top:5px}
+.gauge-wrap{display:grid;grid-template-columns:220px 1fr;gap:14px;align-items:center} .gauge{--p:0;--c:var(--bad);width:190px;height:190px;border-radius:50%;background:conic-gradient(var(--c) calc(var(--p)*1%), rgba(223,236,225,.9) 0);display:grid;place-items:center;position:relative;margin:auto} .gauge:after{content:"";position:absolute;inset:16px;border-radius:50%;background:linear-gradient(180deg,#fff,#f7fbf8)} .gauge-core{position:relative;z-index:2;text-align:center} .gauge-core .pct{font-size:38px;font-weight:900} .gauge-core .meta{font-size:12px;color:var(--muted);font-weight:700}
+.target-line{height:12px;border-radius:999px;background:#ebf2ec;overflow:hidden;position:relative;margin:10px 0} .progress{height:100%;background:linear-gradient(90deg,var(--g700),var(--g500));width:0;transition:width 1s ease} .target-mark{position:absolute;top:-3px;bottom:-3px;width:4px;background:#203a2b;left:80%;border-radius:4px}
+.status-banner{display:inline-flex;align-items:center;gap:8px;padding:9px 12px;border-radius:999px;font-size:12px;font-weight:900} .status-banner.good{background:rgba(23,156,82,.12);color:var(--good)} .status-banner.warn{background:rgba(213,161,0,.12);color:var(--warn)} .status-banner.bad{background:rgba(214,76,76,.12);color:var(--bad)}
+.delta-box{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px} .delta-item{background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px} .delta-item .k{font-size:11px;color:var(--muted);margin-bottom:6px} .delta-item .v{font-size:22px;font-weight:900}
+.meter-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid rgba(15,95,42,.08)} .meter-row:last-child{border-bottom:none} .meter-bar{flex:1;height:8px;border-radius:999px;background:#e9f1ea;overflow:hidden} .meter-fill{height:100%;background:linear-gradient(90deg,var(--g800),var(--g500));width:0;transition:width .9s ease}
+.status-pills{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.status-btn{appearance:none;border:1px solid var(--line);background:#fff;border-radius:18px;padding:14px;text-align:left;cursor:pointer;box-shadow:var(--shadow-sm);transition:.2s ease;font-family:Inter,Segoe UI,Arial,sans-serif}
+.status-btn span{display:block;font-size:11px;color:var(--muted);margin-bottom:8px}
+.status-btn strong{font-size:28px;font-weight:900;color:var(--text)}
+.status-btn.active{background:linear-gradient(180deg,#ffffff,#eef7f0);border-color:rgba(47,143,58,.35)}
+.table-wrap{overflow:auto;border-radius:18px;border:1px solid var(--line);background:#fff} table{width:100%;border-collapse:collapse;min-width:620px} thead th{text-align:left;font-size:11px;text-transform:uppercase;color:var(--muted);background:#f7fbf8;padding:12px;border-bottom:1px solid var(--line)} tbody td{padding:12px;border-bottom:1px solid #edf3ee;font-size:12px}
+.placeholder{display:grid;place-items:center;min-height:220px;color:var(--muted);font-size:14px;border:1px dashed rgba(15,95,42,.16);border-radius:20px;background:#fbfdfb}
+.filter-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:14px;align-items:end}
+.filter-item{display:flex;flex-direction:column;gap:6px}
+.filter-item label{font-size:11px;color:var(--muted);font-weight:700;font-family:Inter,Segoe UI,Arial,sans-serif}
+.filter-item select,.filter-item input,.clear-btn{height:42px;border:1px solid var(--line);border-radius:12px;padding:0 12px;background:#fff;color:var(--text);font-size:12px;font-family:Inter,Segoe UI,Arial,sans-serif}
+.clear-btn{cursor:pointer;font-weight:700;background:var(--soft);border-color:rgba(15,95,42,.12)}
+.header-actions,.module-action-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.module-action-row{margin-top:14px}
+.module-upload-btn{appearance:none;border:none;background:linear-gradient(135deg,var(--g800),var(--g700));color:#fff;font-weight:800;border-radius:12px;padding:10px 14px;cursor:pointer;box-shadow:var(--shadow-sm);font-family:Inter,Segoe UI,Arial,sans-serif;transition:transform .18s ease, box-shadow .18s ease}
+.module-upload-btn:hover{transform:translateY(-1px);box-shadow:0 12px 22px rgba(7,42,21,.12)}
+.hidden-file{display:none}
+@media (max-width:1400px){.home-hero-grid{grid-template-columns:1fr} .home-grid{grid-template-columns:1fr 1fr} .home-card,.home-card:nth-child(4),.home-card:nth-child(5){grid-column:auto} .grid-3,.grid-2,.kpi-strip,.gauge-wrap,.filter-grid,.status-pills{grid-template-columns:1fr 1fr}}
+@media (max-width:920px){.home-side,.home-grid,.grid-3,.grid-2,.kpi-strip,.gauge-wrap,.filter-grid,.status-pills{grid-template-columns:1fr} .home-top h2{font-size:28px}}
+</style>
+</head>
+<body>
+<div class="app">
+<header class="header"><h1>Painel Vendas Internas</h1></header>
+
+<section id="homeScreen" class="screen active">
+  <div class="home-hero">
+    <div class="home-hero-grid">
+      <div>
+        <div class="home-top">
+          <div>
+            <h2>Monitoramento inteligente<br>da operação comercial</h2>
+            <p>Uma visão central para acompanhar performance, evolução dos indicadores, tração comercial e andamento das frentes que sustentam o time de Vendas Internas.</p>
+            <div class="home-badges">
+              <span class="home-badge">Painel executivo</span>
+              <span class="home-badge">Navegação por módulos</span>
+              <span class="home-badge">Indicadores dinâmicos</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="home-side">
+        <div class="home-side-card"><div class="k">Conversão do funil</div><div class="v">60,2%</div><div class="s">Meta de referência: 80%</div></div>
+        <div class="home-side-card"><div class="k">Leads totais</div><div class="v">24</div><div class="s">Base integrada</div></div>
+        <div class="home-side-card"><div class="k">Novos clientes</div><div class="v">22</div><div class="s">Time filtrado</div></div>
+        <div class="home-side-card"><div class="k">Análises de solo</div><div class="v">3</div><div class="s">Base técnica ativa</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="home-top" style="margin:0 2px 14px">
+    <div><h2 style="font-size:24px;line-height:1.1">Módulos do painel</h2><p style="margin-top:6px;font-size:14px">Selecione um card para abrir o detalhamento completo daquele assunto.</p></div>
+    <span class="pill">Visão principal</span>
+  </div>
+  <div class="home-grid">
+<button class="home-card accent" data-open="funil"><div class="home-card-top"><div><div class="home-card-title">Funil de Vendas</div><div class="home-card-subtitle">Pipeline, conversão e performance comercial</div></div><div class="home-card-arrow">→</div></div><div class="home-metrics"><div class="home-metric"><span>Conversão</span><strong>60,2%</strong></div><div class="home-metric"><span>Fechados</span><strong>59</strong></div><div class="home-metric wide"><span>Canal líder</span><strong>COCKPIT</strong></div></div><div class="home-card-foot">Abrir módulo →</div></button>
+<button class="home-card" data-open="novos"><div class="home-card-top"><div><div class="home-card-title">Abertura de Novos Clientes</div><div class="home-card-subtitle">Somente Thalia, Semíramis e Paula</div></div><div class="home-card-arrow">→</div></div><div class="home-metrics"><div class="home-metric"><span>Total filtrado</span><strong>22</strong></div><div class="home-metric"><span>Março</span><strong>7</strong></div><div class="home-metric wide"><span>Top vendedora</span><strong>Semiramis</strong></div></div><div class="home-card-foot">Abrir módulo →</div></button>
+<button class="home-card" data-open="solo"><div class="home-card-top"><div><div class="home-card-title">Controle de Análise de Solo</div><div class="home-card-subtitle">Status, produtos e acompanhamento técnico</div></div><div class="home-card-arrow">→</div></div><div class="home-metrics"><div class="home-metric"><span>Análises</span><strong>3</strong></div><div class="home-metric"><span>Em andamento</span><strong>3</strong></div><div class="home-metric wide"><span>Produto líder</span><strong>AGROSILICIO</strong></div></div><div class="home-card-foot">Abrir módulo →</div></button>
+<button class="home-card" data-open="ocorrencias"><div class="home-card-top"><div><div class="home-card-title">Painel de Ocorrências</div><div class="home-card-subtitle">Estrutura pronta para integração</div></div><div class="home-card-arrow">→</div></div><div class="home-metrics"><div class="home-metric"><span>Abertas</span><strong>-</strong></div><div class="home-metric"><span>Resolvidas</span><strong>-</strong></div><div class="home-metric wide"><span>Status</span><strong>Pendente</strong></div></div><div class="home-card-foot">Abrir módulo →</div></button>
+<button class="home-card" data-open="leads"><div class="home-card-top"><div><div class="home-card-title">Leads</div><div class="home-card-subtitle">Criação mensal, status e origem</div></div><div class="home-card-arrow">→</div></div><div class="home-metrics"><div class="home-metric"><span>Total</span><strong>24</strong></div><div class="home-metric"><span>Convertidos</span><strong>0</strong></div><div class="home-metric wide"><span>Canal líder</span><strong>Whatsapp</strong></div></div><div class="home-card-foot">Abrir módulo →</div></button>
+</div>
+</section>
+
+<section id="detailScreen" class="screen">
+  <div class="detail-top">
+    <div class="detail-title"><h2 id="detailTitle">Detalhamento</h2><p id="detailSubtitle">Acompanhe os indicadores do módulo selecionado.</p></div>
+    <button class="back-btn" id="backBtn">← Voltar para a página principal</button>
+  </div>
+
+  <div id="view-funil" class="detail-view" style="display:none">
+    <div class="card" style="margin-bottom:14px">
+      <div class="card-header"><div><div class="title">Filtros do Funil</div><div class="subtitle">Use os filtros para atualizar os indicadores e gráficos do módulo.</div></div><div class="header-actions"><button class="module-upload-btn" data-module-upload="funil">Adicionar planilha</button><span class="pill">Filtros</span></div></div><input class="hidden-file" type="file" accept=".xlsx,.xls" data-module-input="funil"/>
+      <div class="filter-grid">
+        <div class="filter-item"><label>Consultora</label><select id="filtroConsultora"><option value="">Todas</option></select></div>
+        <div class="filter-item"><label>Data da Cotação</label><input id="filtroDataCotacao" type="date"/></div>
+        <div class="filter-item"><label>Linha</label><select id="filtroLinha"><option value="">Todas</option></select></div>
+        <div class="filter-item"><label>Etapas do Funil</label><select id="filtroEtapa"><option value="">Todas</option></select></div>
+        <div class="filter-item"><label>Status</label><select id="filtroStatus"><option value="">Todos</option></select></div>
+        <div class="filter-item"><button id="limparFiltros" class="clear-btn">Limpar filtros</button></div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><div><div class="title">Monitor de Conversão</div><div class="subtitle">Meta ideal em 80% com leitura visual dinâmica.</div></div><span id="statusBanner" class="status-banner">Carregando</span></div>
+        <div class="gauge-wrap">
+          <div class="gauge" id="convGauge"><div class="gauge-core"><div class="pct" id="gaugePct">60,2%</div><div class="meta">Conversão atual</div></div></div>
+          <div>
+            <div class="target-line"><div class="progress" id="convLine"></div><div class="target-mark"></div></div>
+            <div class="delta-box"><div class="delta-item"><div class="k">Gap para meta</div><div class="v" id="convGap"></div></div><div class="delta-item"><div class="k">Conversão em volume</div><div class="v" id="convVol"></div></div></div>
+            <div style="margin-top:10px">
+              <div class="meter-row"><div class="meter-label">Fechados</div><div class="meter-bar"><div id="mf" class="meter-fill"></div></div><strong id="mfv">59</strong></div>
+              <div class="meter-row"><div class="meter-label">Em andamento</div><div class="meter-bar"><div id="ma" class="meter-fill"></div></div><strong id="mav">27</strong></div>
+              <div class="meter-row"><div class="meter-label">Não iniciado</div><div class="meter-bar"><div id="mn" class="meter-fill"></div></div><strong id="mnv">11</strong></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div><div class="title">Insights do Funil</div><div class="subtitle">Leitura rápida para tomada de decisão.</div></div><span class="pill">Executivo</span></div>
+        <div class="insight-grid">
+          <div class="insight"><div class="k">Mês destaque</div><div class="v" id="insTopMonth">Fev</div><div class="s"><span id="insTopMonthVal">36</span> oportunidades</div></div>
+          <div class="insight"><div class="k">Linha líder</div><div class="v" style="font-size:20px" id="insTopLinha">GESSO ESPECIAL</div><div class="s" id="topLinhaVol">34873.0 t</div></div>
+          <div class="insight"><div class="k">Canal líder</div><div class="v" style="font-size:20px" id="insTopCanal">COCKPIT</div><div class="s"><span id="insTopCanalVal">61</span> registros</div></div>
+          <div class="insight"><div class="k">Consultor líder</div><div class="v" style="font-size:20px" id="insTopConsultor">THALIA APARECIDA</div><div class="s"><span id="insTopConsultorVal">40</span> registros</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <div class="kpi"><div class="label">Negociações em andamento</div><div class="value" id="kpiOportunidades">27</div><div class="sub">Status em andamento</div></div>
+      <div class="kpi"><div class="label">Fechados</div><div class="value" id="kpiFechados">59</div><div class="sub">Status fechado</div></div>
+      <div class="kpi"><div class="label">Conversão</div><div class="value" id="kpiConv">60,2%</div><div class="sub">Meta ideal de 80%</div></div>
+      <div class="kpi"><div class="label">Volume cotado</div><div class="value" id="fCotado"></div><div class="sub">Total cotado</div></div>
+      <div class="kpi"><div class="label">Volume fechado</div><div class="value" id="fFechadoVol"></div><div class="sub">Total fechado</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><div><div class="title">Etapas do Funil</div><div class="subtitle">Distribuição atual das oportunidades.</div></div><span class="pill">Pipeline</span></div><div class="chart-wrap compact"><canvas id="stageChart"></canvas></div></div>
+      <div class="card">
+        <div class="card-header"><div><div class="title">Detalhamento mensal por status</div><div class="subtitle">Quantidade de registros mês a mês, com linha de tendência.</div></div><span class="pill" id="statusDetailPill">Não iniciado</span></div>
+        <div class="status-pills">
+          <button class="status-btn active" data-status-btn="NÃO INICIADO"><span>Não iniciado</span><strong id="btnNaoIniciado">0</strong></button>
+          <button class="status-btn" data-status-btn="EM ANDAMENTO"><span>Em andamento</span><strong id="btnEmAndamento">0</strong></button>
+          <button class="status-btn" data-status-btn="FECHADO"><span>Fechado</span><strong id="btnFechado">0</strong></button>
+          <button class="status-btn" data-status-btn="PERDIDO"><span>Perdido</span><strong id="btnPerdido">0</strong></button>
+        </div>
+        <div class="chart-wrap compact"><canvas id="statusDetailChart"></canvas></div>
+      </div>
+    </div>
+
+    <div class="grid-3">
+      <div class="card"><div class="card-header"><div><div class="title">Evolução mensal</div><div class="subtitle">Entradas por mês de início.</div></div><span class="pill">Tendência</span></div><div class="chart-wrap"><canvas id="monthChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Top consultores</div><div class="subtitle">Quem mais aparece na base.</div></div><span class="pill">Produtividade</span></div><div class="chart-wrap"><canvas id="consultorChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Origem por canal</div><div class="subtitle">Canais que mais movimentam o funil.</div></div><span class="pill">Captação</span></div><div class="chart-wrap"><canvas id="canalChart"></canvas></div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><div><div class="title">Volume cotado por linha</div><div class="subtitle">Concentração do volume nas principais linhas.</div></div><span class="pill">Toneladas</span></div><div class="chart-wrap compact"><canvas id="linhaChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Top clientes por volume</div><div class="subtitle">Maiores volumes cotados do período.</div></div><span class="pill">Top 10</span></div><div class="table-wrap"><table><thead><tr><th>Cliente</th><th>Volume cotado</th><th>Volume fechado</th></tr></thead><tbody id="topClientesBody"></tbody></table></div></div>
+    </div>
+  </div>
+
+  <div id="view-novos" class="detail-view" style="display:none">
+    <div class="module-action-row"><button class="module-upload-btn" data-module-upload="novos">Adicionar planilha</button><input class="hidden-file" type="file" accept=".xlsx,.xls" data-module-input="novos"/></div>
+    <div class="kpi-strip">
+      <div class="kpi"><div class="label">Total filtrado</div><div class="value">22</div><div class="sub">Somente Thalia, Semíramis e Paula</div></div>
+      <div class="kpi"><div class="label">Top vendedora</div><div class="value" style="font-size:20px">Semiramis De Oliveira</div><div class="sub">11 aberturas</div></div>
+      <div class="kpi"><div class="label">Mês destaque</div><div class="value">Jan</div><div class="sub">8 aberturas</div></div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><div><div class="title">Aberturas por mês</div><div class="subtitle">Somente as três vendedoras filtradas.</div></div><span class="pill">Mês a mês</span></div><div class="chart-wrap"><canvas id="novosMonthChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Aberturas por consultora</div><div class="subtitle">Comparativo entre Paula, Semíramis e Thalia.</div></div><span class="pill">Equipe</span></div><div class="chart-wrap"><canvas id="novosConsultorChart"></canvas></div></div>
+    </div>
+  </div>
+
+  <div id="view-solo" class="detail-view" style="display:none">
+    <div class="module-action-row"><button class="module-upload-btn" data-module-upload="solo">Adicionar planilha</button><input class="hidden-file" type="file" accept=".xlsx,.xls" data-module-input="solo"/></div>
+    <div class="kpi-strip">
+      <div class="kpi"><div class="label">Análises</div><div class="value">3</div><div class="sub">Total da base</div></div>
+      <div class="kpi"><div class="label">Em andamento</div><div class="value">3</div><div class="sub">Status em andamento</div></div>
+      <div class="kpi"><div class="label">Fechadas</div><div class="value">0</div><div class="sub">Status fechada</div></div>
+      <div class="kpi"><div class="label">Perdidas</div><div class="value">0</div><div class="sub">Status perdida</div></div>
+      <div class="kpi"><div class="label">Produto líder</div><div class="value" style="font-size:20px">AGROSILICIO</div><div class="sub">2 análises</div></div>
+    </div>
+    <div class="grid-3">
+      <div class="card"><div class="card-header"><div><div class="title">Status das análises</div><div class="subtitle">Situação atual da base enviada.</div></div><span class="pill">Status</span></div><div class="chart-wrap"><canvas id="soloStatusChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Análises por mês</div><div class="subtitle">Evolução mensal corrigida.</div></div><span class="pill">Sazonalidade</span></div><div class="chart-wrap"><canvas id="soloMonthChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Produtos analisados</div><div class="subtitle">Produtos recomendados nas análises.</div></div><span class="pill">Produtos</span></div><div class="chart-wrap"><canvas id="soloProdChart"></canvas></div></div>
+    </div>
+    <div class="card"><div class="card-header"><div><div class="title">Análises por consultora</div><div class="subtitle">Distribuição por responsável técnico.</div></div><span class="pill">Consultora</span></div><div class="chart-wrap"><canvas id="soloRespChart"></canvas></div></div>
+  </div>
+
+  <div id="view-ocorrencias" class="detail-view" style="display:none">
+    <div class="module-action-row"><button class="module-upload-btn" data-module-upload="ocorrencias">Adicionar planilha</button><input class="hidden-file" type="file" accept=".xlsx,.xls" data-module-input="ocorrencias"/></div>
+    <div class="card"><div class="placeholder">Card pronto para receber a planilha de ocorrências.</div></div>
+  </div>
+
+  <div id="view-leads" class="detail-view" style="display:none">
+    <div class="module-action-row"><button class="module-upload-btn" data-module-upload="leads">Adicionar planilha</button><input class="hidden-file" type="file" accept=".xlsx,.xls" data-module-input="leads"/></div>
+    <div class="kpi-strip">
+      <div class="kpi"><div class="label">Total de leads</div><div class="value">24</div><div class="sub">Base integrada</div></div>
+      <div class="kpi"><div class="label">Quentes</div><div class="value">10</div><div class="sub">Observações com intenção</div></div>
+      <div class="kpi"><div class="label">Convertidos</div><div class="value">0</div><div class="sub">Negócio fechado = SIM</div></div>
+      <div class="kpi"><div class="label">Em aberto</div><div class="value">24</div><div class="sub">Negócio fechado = NÃO</div></div>
+      <div class="kpi"><div class="label">Canal líder</div><div class="value" style="font-size:20px">Whatsapp</div><div class="sub">7 leads</div></div>
+    </div>
+    <div class="grid-3">
+      <div class="card"><div class="card-header"><div><div class="title">Leads criados por mês</div><div class="subtitle">Criação de leads mês a mês.</div></div><span class="pill">Mês a mês</span></div><div class="chart-wrap"><canvas id="leadMonthChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Status dos Leads</div><div class="subtitle">Aberto x convertido.</div></div><span class="pill">Pipeline</span></div><div class="chart-wrap"><canvas id="leadStatusChart"></canvas></div></div>
+      <div class="card"><div class="card-header"><div><div class="title">Leads por canal</div><div class="subtitle">Origem dos leads na base.</div></div><span class="pill">Origem</span></div><div class="chart-wrap"><canvas id="leadCanalChart"></canvas></div></div>
+    </div>
+    <div class="card"><div class="card-header"><div><div class="title">Leads por responsável</div><div class="subtitle">Distribuição da carteira por consultor.</div></div><span class="pill">Equipe</span></div><div class="chart-wrap"><canvas id="leadRespChart"></canvas></div></div>
+  </div>
+</section>
+</div>
+
+<script>
+const DATA = {"funilMetrics": {"total": 119, "fechados": 69, "em_andamento": 35, "nao_iniciado": 14, "perdido": 1, "cotado": 55264.5, "fechado_volume": 36026.5, "conv": 57.98319327731093, "conv_vol": 65.18922635688371}, "funilData": {"months": {"labels": ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"], "values": [34, 36, 47, 0, 0, 0, 0, 0, 0, 0, 0, 0]}, "stages": {"labels": ["FECHADO", "NEG. FRIA", "NEG. MORNA"], "values": [70, 26, 23]}, "consultor": {"labels": ["THALIA APARECIDA", "PAULA LEAL", "SEMIRAMIS OLIVEIRA"], "values": [49, 47, 23]}, "linhas": {"labels": ["GESSO ESPECIAL", "GESSO", "AGROSILICIO", "AGROFFOS", "ESPECIALIDADES"], "values": [35709.0, 8635.0, 6835.5, 3781.0, 304.0]}, "canais": {"labels": ["COCKPIT", "WHATSAPP", "TELEFONE", "CHATBOT", "SDR"], "values": [69, 23, 14, 7, 6]}, "top_clientes": [{"CLIENTE": "CULTIVAR", "VOLUME COTADO": 22000.0, "VOLUME FECHADO": 22000.0}, {"CLIENTE": "MASSARI", "VOLUME COTADO": 10000.0, "VOLUME FECHADO": 0.0}, {"CLIENTE": "DURATEX", "VOLUME COTADO": 2200.0, "VOLUME FECHADO": 0.0}, {"CLIENTE": "AGR - AGRO RIO TRANSPORTES E COMERCIO LT ", "VOLUME COTADO": 2000.0, "VOLUME FECHADO": 2000.0}, {"CLIENTE": "RICARDO - VERDE HORIZONTE", "VOLUME COTADO": 1600.0, "VOLUME FECHADO": 1600.0}, {"CLIENTE": "CAMDA - ITUIUTABA ", "VOLUME COTADO": 1200.0, "VOLUME FECHADO": 0.0}, {"CLIENTE": "Compras - Bom Retiro Agro", "VOLUME COTADO": 1200.0, "VOLUME FECHADO": 0.0}, {"CLIENTE": "MARIA DE FATIMA MORAIS PIAU EIRELI", "VOLUME COTADO": 1000.0, "VOLUME FECHADO": 1500.0}, {"CLIENTE": "MINASGRAN", "VOLUME COTADO": 1000.0, "VOLUME FECHADO": 1000.0}, {"CLIENTE": "Fazenda Nazca - Roberta", "VOLUME COTADO": 900.0, "VOLUME FECHADO": 0.0}], "top_month": {"label": "Mar", "value": 47}, "top_linha": {"label": "GESSO ESPECIAL", "value": 35709.0}, "top_canal": {"label": "COCKPIT", "value": 69}, "top_consultor": {"label": "THALIA APARECIDA", "value": 49}}, "funilRows": [{"consultora": "THALIA APARECIDA", "dataCotacao": "2025-02-23", "linha": "ESPECIALIDADES", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "fev/25", "canal": "WHATSAPP", "cliente": "BETO COUTINHO", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-01", "linha": "ESPECIALIDADES", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "SDR", "cliente": "DISTRITEC AGRONEGOCIOS LTDA ", "volCotado": 32.0, "volFechado": 48.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-06", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "AGR - AGRO RIO TRANSPORTES E COMERCIO LT ", "volCotado": 2000.0, "volFechado": 2000.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-08", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "IMPERIO DO VALE", "volCotado": 200.0, "volFechado": 200.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-08", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "IMPERIO DO VALE", "volCotado": 70.0, "volFechado": 70.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-08", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "SDR", "cliente": "GAMAN AGRONEGOCIOS", "volCotado": 32.0, "volFechado": 32.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-08", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "TELEFONE", "cliente": "OURO NEGRO AGRONEGOCIOS SA ", "volCotado": 100.0, "volFechado": 100.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-08", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "TELEFONE", "cliente": "OURO VERDE REFLOREST DE MAD NOBRES SA             ", "volCotado": 130.0, "volFechado": 130.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-08", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "WHATSAPP", "cliente": "VANDERLEI CANDIDO PEREIRA", "volCotado": 36.0, "volFechado": 36.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-12", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "JACOMIN AGROPECUARIA & IRRIGACOES LTDA", "volCotado": 37.0, "volFechado": 37.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-12", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "TELEFONE", "cliente": "LOTUS SOLUCOES AMBIENTAIS LTDA ", "volCotado": 1.0, "volFechado": 1.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-15", "linha": "ESPECIALIDADES", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "SDR", "cliente": "RAISER SOLUCOES AGRICOLAS LTDA", "volCotado": 12.0, "volFechado": 12.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-15", "linha": "ESPECIALIDADES", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "SDR", "cliente": "RAISER SOLUCOES AGRICOLAS LTDA", "volCotado": 170.0, "volFechado": 170.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-16", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "REPRESENTANTE - AGUETONI AGRICOLA LTDA ", "volCotado": 220.0, "volFechado": 220.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-16", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "REPRESENTANTE- CULTIVAR CERRADO INSUMOS AGRICOLAS LTDA ", "volCotado": 13.0, "volFechado": 13.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-17", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "CINTIA FRANCISCATTI ", "volCotado": 300.0, "volFechado": 300.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-19", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "ELIAS EVANGELISTA DOS SANTOS ", "volCotado": 38.0, "volFechado": 38.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-01-20", "linha": "AGROFFOS", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "jan/26", "canal": "WHATSAPP", "cliente": "EDUARDO PEREIRA", "volCotado": 48.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-20", "linha": "ESPECIALIDADES", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "IMPERIO DO VALE AGR REPR COMERCIAL LTDA ", "volCotado": 48.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-20", "linha": "GESSO ESPECIAL", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "MASSARI", "volCotado": 10000.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-01-21", "linha": "GESSO ESPECIAL", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "jan/26", "canal": "TELEFONE", "cliente": "ANDRÉ LAHR", "volCotado": 600.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-01-22", "linha": "AGROFFOS", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "jan/26", "canal": "TELEFONE", "cliente": "FERNANDO ", "volCotado": 500.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-01-22", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "CHATBOT", "cliente": "ANANDA BARONE", "volCotado": 22.0, "volFechado": 22.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-01-22", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "RICARDO - VERDE HORIZONTE", "volCotado": 600.0, "volFechado": 600.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-01-22", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "RICARDO - VERDE HORIZONTE", "volCotado": 1000.0, "volFechado": 1000.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-01-23", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "ELISA COOP SERRAMAR", "volCotado": 300.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-01-28", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "WAGNER DURÃO", "volCotado": 35.0, "volFechado": 35.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-01-28", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "FABIANA SOARES", "volCotado": 96.0, "volFechado": 96.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-28", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "MARCO ANTONIO TURRI NICOLIELLO", "volCotado": 70.0, "volFechado": 70.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-01-29", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "MINASGRAN", "volCotado": 1000.0, "volFechado": 1000.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-01-29", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "AGEO AGROPECUARIA", "volCotado": 200.0, "volFechado": 200.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-30", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "GIOVANI GARCIA DE CARVALHO", "volCotado": 300.0, "volFechado": 300.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-01-30", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "TELEFONE", "cliente": "CINTIA FRANCISCATTI", "volCotado": 240.0, "volFechado": 240.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-01-30", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "TRITULA AGRONEGOCIOS", "volCotado": 500.0, "volFechado": 500.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-01-30", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "jan/26", "canal": "COCKPIT", "cliente": "FELIPE", "volCotado": 96.0, "volFechado": 96.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-02", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "SDR", "cliente": "HENRIQUE CERCHI CREMA E OUTROS", "volCotado": 300.0, "volFechado": 300.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-02", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "REPRESENTANTE - EDMAR ARAUJO PENA & CIA LTDA", "volCotado": 12.5, "volFechado": 12.5}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-03", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "SDR", "cliente": "JULIO CESAR DAS NEVES E OUTROS", "volCotado": 48.0, "volFechado": 48.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-04", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "IMPERIO DO VALE AGR REPR COMERCIAL LTDA ", "volCotado": 100.0, "volFechado": 100.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-04", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "VITOR RAMON DA SILVA", "volCotado": 300.0, "volFechado": 300.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-04", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "REPRESENTANTE - MOREIRA & POLIZELLI COLINA LTD", "volCotado": 60.0, "volFechado": 60.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "MARIA DE FATIMA MORAIS PIAU EIRELI", "volCotado": 1000.0, "volFechado": 1500.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "WHATSAPP", "cliente": "CULTIVAR", "volCotado": 20000.0, "volFechado": 20000.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "WHATSAPP", "cliente": "CULTIVAR", "volCotado": 2000.0, "volFechado": 2000.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "COOPERCITRUS ", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "LEOPOLDO ATILIO NAJEM GALLETTE", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "IDERVAL APARECIDO DE OLIVEIRA E OUTRO", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "ELIANA ZANCANER CASTILHO", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO ESPECIAL", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "WILIAN PEDRO COSTA MELO", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO ESPECIAL", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "LORAINE MARIA BAZANA EVERLING", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "ALEXANDRE VIDOTTI MACHADO E OUTROS", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "VICENTE HERNANDES FILHO E OUTROS", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "MAP AGRICULTURA DE PRECISAO LTDA", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "SEBASTIAO EDSON SAVEGNATO", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-02-05", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "LUIZ HENRIQUE DE ALMEIDA PENHA", "volCotado": 0.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-10", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "IMPERIO DO VALE AGR REPR COMERCIAL LTDA ", "volCotado": 100.0, "volFechado": 100.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-10", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "EDSON DOS SANTOS PRODUTOS AGRICOLAS", "volCotado": 200.0, "volFechado": 200.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-23", "linha": "AGROSILICIO", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "CHATBOT", "cliente": "LIBIA FABRE", "volCotado": 48.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-23", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "ANDRÉ CASOTTI BRITO", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-23", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "CHATBOT", "cliente": "REINALDO BERNARDES CASTANHEIRA", "volCotado": 22.0, "volFechado": 22.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-02-23", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "JOSE ALBERTO GIMENEZ ", "volCotado": 400.0, "volFechado": 400.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-24", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "AGROPECUARIA CAPIVARI LTDA", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-24", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "JOSE AMADOR HERNANDEZ", "volCotado": 90.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-24", "linha": "GESSO ESPECIAL", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "CHATBOT", "cliente": "ROQUE", "volCotado": 128.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-24", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "WHATSAPP", "cliente": "RICARDO CAMARGO ROCHA FILHO E OUTROS              ", "volCotado": 36.0, "volFechado": 36.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-24", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "CAMPOVITA COM INSUM AGROP E TRANSP LTDA", "volCotado": 350.0, "volFechado": 350.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-25", "linha": "GESSO ESPECIAL", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "JOSE - PARANAIBA FERTI IND", "volCotado": 18.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-25", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": "COOPERATIVA AGROPECUÁRIA DE PERDIZES LTDA ", "volCotado": 140.0, "volFechado": 140.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-26", "linha": "GESSO ESPECIAL", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "WHATSAPP", "cliente": "ALEXANDRE - CAMPO FERTIL ", "volCotado": 14.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-26", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "fev/26", "canal": "CHATBOT", "cliente": "AUGUSTO - GRUPO GONÇALVES ", "volCotado": 50.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-02-27", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "fev/26", "canal": "COCKPIT", "cliente": " JULIANA APARECIDA SIMOES", "volCotado": 69.0, "volFechado": 69.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-02", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "GT FABRICAÇÃO", "volCotado": 76.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-03", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "FERREIRA E ZACARIAS", "volCotado": 100.0, "volFechado": 100.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-03", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "CHATBOT", "cliente": "GLEYSON - WALTER VICENTE DO CARMO", "volCotado": 112.0, "volFechado": 112.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-03", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "PERDIDO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "LUIZ FERNANDO PAGASSINI", "volCotado": 50.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-04", "linha": "AGROSILICIO", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "CARLOS EDUARDO SIQUEIRA", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-04", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "CLAUDIO HENRIQUE MORCIA OUTROS", "volCotado": 54.0, "volFechado": 54.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-04", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "NIWALDO ANTONIO RODRIGUES E OUTROS", "volCotado": 150.0, "volFechado": 150.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-03-05", "linha": "AGROSILICIO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "DURATEX", "volCotado": 2200.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-05", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "HELIO FARIA DA SILVA", "volCotado": 30.0, "volFechado": 30.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-05", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "ERIC JAN ROORDA                                   ", "volCotado": 37.0, "volFechado": 37.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-05", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "ADINISIO JOSE DE SOUZA", "volCotado": 33.0, "volFechado": 33.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-03-05", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "CTC - CENTRO TECNICO CANAVIEIRO", "volCotado": 96.0, "volFechado": 96.0}, {"consultora": "SEMIRAMIS OLIVEIRA", "dataCotacao": "2026-03-05", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "COOPERCAM", "volCotado": 400.0, "volFechado": 400.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-06", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "Heider De Carvalho", "volCotado": 300.0, "volFechado": 300.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-09", "linha": "AGROFFOS", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "FERNANDO - IRINEU RENATO DA SILVEIRA", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-09", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "AGRARIA INDUSTRIA E COMERCIO LTDA", "volCotado": 48.0, "volFechado": 48.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-09", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "AGROMEC JALES AGRICOLA LTDA", "volCotado": 36.0, "volFechado": 36.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-11", "linha": "ESPECIALIDADES", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "PLANTVERD", "volCotado": 6.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-11", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "PAULO AVELINO", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-12", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "Fazenda Nazca - Roberta", "volCotado": 900.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-13", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "CHATBOT", "cliente": "VALMIR CAIXETA", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-13", "linha": "AGROFFOS", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "WASHINGTON CARVALHO", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-13", "linha": "AGROSILICIO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "ICARO ARTUSO LAGE", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-16", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "NUTRICAMPO", "volCotado": 36.0, "volFechado": 36.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-16", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "ZENON", "volCotado": 15.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-16", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "JR INDUSTRIA E COMERCIO DE INSUMOS AGRICOLA", "volCotado": 18.0, "volFechado": 18.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-16", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "MIXFERTIL INDUSTRIA E COMERCIO DE PRODUTOS QUIMICOS", "volCotado": 30.0, "volFechado": 30.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-18", "linha": "GESSO ESPECIAL", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "TELEFONE", "cliente": "LEOCARLOS", "volCotado": 500.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-18", "linha": "AGROFFOS", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "ENG. ARTHUR MELO", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-18", "linha": "GESSO ESPECIAL", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "FÁBIO", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-19", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "DAVI DIAS - PRODUTOR RURAL", "volCotado": 650.0, "volFechado": 300.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-19", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "SANTA SOARES DE SOUZA - GUILHERME ", "volCotado": 14.0, "volFechado": 14.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-19", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "JOÃO PAULO - GUILHERME FARDIN", "volCotado": 36.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-19", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "GUILHERME C VICENTINI", "volCotado": 30.0, "volFechado": 35.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-09", "linha": "GESSO ESPECIAL", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "BIOMEGA HUFAPEX INDUSTRIA COMERCIO TRANSPORTE E RE", "volCotado": 200.0, "volFechado": 200.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-11", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "RAISER SOLUCOES AGRICOLAS LTDA ", "volCotado": 144.0, "volFechado": 144.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-11", "linha": "AGROFFOS", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "RAISER SOLUCOES AGRICOLAS LTDA ", "volCotado": 27.0, "volFechado": 27.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-13", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "ADINISIO JOSE DE SOUZA ", "volCotado": 33.0, "volFechado": 33.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-10", "linha": "GESSO", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "Compras - Bom Retiro Agro", "volCotado": 1200.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-10", "linha": "AGROFFOS", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "André Malzone", "volCotado": 48.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-16", "linha": "GESSO ESPECIAL", "etapa": "NEG. FRIA", "status": "NÃO INICIADO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "PAULO ROBERTO VIEIRA CECHETTI", "volCotado": 100.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-16", "linha": "GESSO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "GECAL", "volCotado": 400.0, "volFechado": 400.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-11", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "JOSE ALBERTO GIMENEZ ", "volCotado": 160.0, "volFechado": 160.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-23", "linha": "AGROFFOS", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "#ref!", "canal": "COCKPIT", "cliente": "AGRICAL", "volCotado": 800.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-23", "linha": "AGROFFOS", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "COCKPIT", "cliente": "CAMDA - ITUIUTABA ", "volCotado": 1200.0, "volFechado": 0.0}, {"consultora": "PAULA LEAL", "dataCotacao": "2026-03-24", "linha": "AGROSILICIO", "etapa": "FECHADO", "status": "FECHADO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "GIVANILDO JOSE DA SILVA ", "volCotado": 30.0, "volFechado": 30.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-23", "linha": "AGROFFOS", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "VICTOR HUGO", "volCotado": 2.0, "volFechado": 0.0}, {"consultora": "THALIA APARECIDA", "dataCotacao": "2026-03-23", "linha": "GESSO", "etapa": "NEG. MORNA", "status": "EM ANDAMENTO", "mes": "mar/26", "canal": "WHATSAPP", "cliente": "João Paulo - Guilherme Fardin", "volCotado": 36.0, "volFechado": 0.0}], "novosMetrics": {"total": 22, "mar": 7, "top_consultor": "Semiramis De Oliveira", "top_consultor_qtd": 11, "top_loja": "0", "top_loja_qtd": 21, "top_month": {"label": "Jan", "value": 8}}, "novosData": {"months": {"labels": ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"], "values": [8, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0]}, "consultor": {"labels": ["Semiramis De Oliveira", "Paula Caetano Almeida Leal", "Thalia Aparecida Batista"], "values": [11, 10, 1]}}, "soloMetrics": {"total": 3, "concluidas": 0, "em_andamento": 3, "perdidas": 0, "produto_top": "AGROSILICIO", "produto_top_qtd": 2}, "soloData": {"months": {"labels": ["Fev", "Mar"], "values": [1, 2]}, "status": {"labels": ["EM ANDAMENTO"], "values": [3]}, "resp": {"labels": ["PAULA LEAL"], "values": [3]}, "prod": {"labels": ["AGROSILICIO", "SILIGESSO"], "values": [2, 1]}}, "leadsMetrics": {"total": 24, "quentes": 10, "convertidos": 0, "abertos": 24, "taxa": 0.0, "top_canal": "Whatsapp", "top_canal_qtd": 7}, "leadsData": {"months": {"labels": ["Jan", "Fev"], "values": [19, 4]}, "status": {"labels": ["Em aberto"], "values": [24]}, "canal": {"labels": ["Whatsapp", "Site - Página Agrosilício", "Instagram Agrosilicio", "Site", "Instagram Gesso", "Site - Fale Conosco", "Site - Agrosilício", "Site - Página Gesso"], "values": [7, 4, 3, 3, 3, 1, 1, 1]}, "resp": {"labels": ["PAULA", "ANTHONY", "THALIA"], "values": [20, 3, 1]}}};
+Chart.defaults.font.family='Inter, Segoe UI, Arial, sans-serif';
+Chart.defaults.color='#53685e';
+
+function fmtTon(v){ return new Intl.NumberFormat('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:1}).format(v||0)+' t'; }
+function pct(v){ return new Intl.NumberFormat('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:1}).format(v||0)+'%'; }
+function openModule(id,title,subtitle){document.getElementById('homeScreen').classList.remove('active');document.getElementById('detailScreen').classList.add('active');document.querySelectorAll('.detail-view').forEach(v=>v.style.display='none');document.getElementById('view-'+id).style.display='block';document.getElementById('detailTitle').textContent=title;document.getElementById('detailSubtitle').textContent=subtitle;window.scrollTo({top:0,behavior:'smooth'});}
+document.querySelectorAll('.home-card').forEach(card=>card.addEventListener('click',()=>openModule(card.dataset.open, card.querySelector('.home-card-title').textContent, card.querySelector('.home-card-subtitle').textContent)));
+document.getElementById('backBtn').addEventListener('click',()=>{document.getElementById('detailScreen').classList.remove('active');document.getElementById('homeScreen').classList.add('active');window.scrollTo({top:0,behavior:'smooth'});});
+
+const commonBar={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{color:'#60776b'}},y:{beginAtZero:true,grid:{color:'rgba(15,95,42,.08)',drawBorder:false},ticks:{color:'#60776b'}}}};
+const horizontalBar={responsive:true,maintainAspectRatio:false,indexAxis:'y',plugins:{legend:{display:false}},scales:{x:{beginAtZero:true,grid:{color:'rgba(15,95,42,.08)',drawBorder:false},ticks:{color:'#60776b'}},y:{grid:{display:false},ticks:{color:'#60776b'}}}};
+const donutOpts={responsive:true,maintainAspectRatio:false,cutout:'68%',plugins:{legend:{position:'bottom',labels:{boxWidth:12,usePointStyle:true,pointStyle:'circle'}}}};
+const STATUS_COLORS={'NÃO INICIADO':'#c9d8ca','EM ANDAMENTO':'#a8cba7','FECHADO':'#45a55a','PERDIDO':'#d9534f'};
+let stageChart, monthChart, consultorChart, canalChart, linhaChart, statusDetailChart;
+
+function uniqueSorted(values){return [...new Set(values.filter(v=>v))].sort((a,b)=>String(a).localeCompare(String(b),'pt-BR'));}
+function fillFunilFilters(){const rows=DATA.funilRows; const add=(id,vals,firstLabel)=>{const el=document.getElementById(id); if(!el) return; el.innerHTML=''; const base=document.createElement('option'); base.value=''; base.textContent=firstLabel; el.appendChild(base); vals.forEach(v=>{const o=document.createElement('option');o.value=v;o.textContent=v;el.appendChild(o);});}; add('filtroConsultora', uniqueSorted(rows.map(r=>r.consultora)), 'Todas'); add('filtroLinha', uniqueSorted(rows.map(r=>r.linha)), 'Todas'); add('filtroEtapa', uniqueSorted(rows.map(r=>r.etapa)), 'Todas'); add('filtroStatus',['NÃO INICIADO','EM ANDAMENTO','FECHADO','PERDIDO'], 'Todos');}
+function clearFunilFilters(){document.getElementById('filtroConsultora').value='';document.getElementById('filtroDataCotacao').value='';document.getElementById('filtroLinha').value='';document.getElementById('filtroEtapa').value='';document.getElementById('filtroStatus').value='';document.querySelectorAll('[data-status-btn]').forEach((b,i)=>b.classList.toggle('active',i===0));refreshFunil('NÃO INICIADO');}
+function getFilteredFunilRows(){const consultora=document.getElementById('filtroConsultora').value; const dataCotacao=document.getElementById('filtroDataCotacao').value; const linha=document.getElementById('filtroLinha').value; const etapa=document.getElementById('filtroEtapa').value; const status=document.getElementById('filtroStatus').value; return DATA.funilRows.filter(r=>(!consultora||r.consultora===consultora)&&(!dataCotacao||r.dataCotacao===dataCotacao)&&(!linha||r.linha===linha)&&(!etapa||r.etapa===etapa)&&(!status||r.status===status));}
+function trendArray(arr){return arr.map((_,i)=>{const s=Math.max(0,i-1),e=Math.min(arr.length-1,i+1);let sum=0,n=0;for(let j=s;j<=e;j++){sum+=arr[j];n++;}return n?sum/n:0;});}
+function aggregateFunil(rows){const total=rows.length, fechados=rows.filter(r=>r.status==='FECHADO').length, emAnd=rows.filter(r=>r.status==='EM ANDAMENTO').length, naoIni=rows.filter(r=>r.status==='NÃO INICIADO').length, perdido=rows.filter(r=>r.status==='PERDIDO').length; const volCot=rows.reduce((a,r)=>a+(r.volCotado||0),0), volFec=rows.reduce((a,r)=>a+(r.volFechado||0),0); const conv=total?(fechados/total)*100:0, convVol=volCot?(volFec/volCot)*100:0; const monthKeys=['jan/26','fev/26','mar/26','abr/26','mai/26','jun/26','jul/26','ago/26','set/26','out/26','nov/26','dez/26']; const monthVals=monthKeys.map(m=>rows.filter(r=>r.mes===m).length);
+const countMap=(key)=>{const map=new Map();rows.forEach(r=>{const k=r[key]||'NÃO INFORMADO';map.set(k,(map.get(k)||0)+1);});return [...map.entries()].sort((a,b)=>b[1]-a[1]);};
+const sumMap=(key,valKey)=>{const map=new Map();rows.forEach(r=>{const k=r[key]||'NÃO INFORMADO';map.set(k,(map.get(k)||0)+(r[valKey]||0));});return [...map.entries()].sort((a,b)=>b[1]-a[1]);};
+const stages=countMap('etapa'), consultores=countMap('consultora'), canais=countMap('canal'), linhas=sumMap('linha','volCotado');
+const clientes=sumMap('cliente','volCotado').slice(0,10).map(([cliente,vol])=>{const fech=rows.filter(r=>r.cliente===cliente).reduce((a,r)=>a+(r.volFechado||0),0);return {CLIENTE:cliente,'VOLUME COTADO':vol,'VOLUME FECHADO':fech};});
+const topMonthIdx=monthVals.indexOf(Math.max(...monthVals));
+const statusSeries={'NÃO INICIADO':monthKeys.map(m=>rows.filter(r=>r.status==='NÃO INICIADO'&&r.mes===m).length),'EM ANDAMENTO':monthKeys.map(m=>rows.filter(r=>r.status==='EM ANDAMENTO'&&r.mes===m).length),'FECHADO':monthKeys.map(m=>rows.filter(r=>r.status==='FECHADO'&&r.mes===m).length),'PERDIDO':monthKeys.map(m=>rows.filter(r=>r.status==='PERDIDO'&&r.mes===m).length)};
+return {total,fechados,emAnd,naoIni,perdido,volCot,volFec,conv,convVol,monthVals,stages,consultores,canais,linhas,clientes,topMonth:{label:DATA.funilData.months.labels[topMonthIdx]||'-',value:Math.max(...monthVals)},topLinha:linhas[0]?{label:linhas[0][0],value:linhas[0][1]}:{label:'-',value:0},topCanal:canais[0]?{label:canais[0][0],value:canais[0][1]}:{label:'-',value:0},topConsultor:consultores[0]?{label:consultores[0][0],value:consultores[0][1]}:{label:'-',value:0},statusSeries};}
+function renderTopClientes(rows){const body=document.getElementById('topClientesBody');body.innerHTML='';rows.forEach(row=>{const tr=document.createElement('tr');tr.innerHTML=`<td>${row.CLIENTE}</td><td>${fmtTon(row["VOLUME COTADO"])}</td><td>${fmtTon(row["VOLUME FECHADO"])}</td>`;body.appendChild(tr);});}
+function updateGauge(agg){document.getElementById('gaugePct').textContent=pct(agg.conv);document.getElementById('kpiOportunidades').textContent=agg.emAnd;document.getElementById('kpiFechados').textContent=agg.fechados;document.getElementById('kpiConv').textContent=pct(agg.conv);document.getElementById('fCotado').textContent=fmtTon(agg.volCot);document.getElementById('fFechadoVol').textContent=fmtTon(agg.volFec);document.getElementById('mfv').textContent=agg.fechados;document.getElementById('mav').textContent=agg.emAnd;document.getElementById('mnv').textContent=agg.naoIni;document.getElementById('insTopMonth').textContent=agg.topMonth.label;document.getElementById('insTopMonthVal').textContent=agg.topMonth.value;document.getElementById('insTopLinha').textContent=agg.topLinha.label;document.getElementById('topLinhaVol').textContent=fmtTon(agg.topLinha.value);document.getElementById('insTopCanal').textContent=agg.topCanal.label;document.getElementById('insTopCanalVal').textContent=agg.topCanal.value;document.getElementById('insTopConsultor').textContent=agg.topConsultor.label;document.getElementById('insTopConsultorVal').textContent=agg.topConsultor.value;document.getElementById('btnNaoIniciado').textContent=agg.naoIni;document.getElementById('btnEmAndamento').textContent=agg.emAnd;document.getElementById('btnFechado').textContent=agg.fechados;document.getElementById('btnPerdido').textContent=agg.perdido; const total=agg.total||1, conv=agg.conv, gap=80-conv; const gauge=document.getElementById('convGauge'), banner=document.getElementById('statusBanner'), convLine=document.getElementById('convLine'); let color='var(--bad)', statusClass='bad', statusText='Abaixo do ideal'; if(conv>=80){color='var(--good)';statusClass='good';statusText='Meta atingida';} else if(conv>=65){color='var(--warn)';statusClass='warn';statusText='Próximo da meta';} banner.className='status-banner '+statusClass; banner.textContent=statusText; gauge.style.setProperty('--p', String(Math.max(0,Math.min(conv,100)))); gauge.style.setProperty('--c', color); convLine.style.width=Math.max(0,Math.min(conv,100))+'%'; document.getElementById('mf').style.width=((agg.fechados/total)*100)+'%'; document.getElementById('ma').style.width=((agg.emAnd/total)*100)+'%'; document.getElementById('mn').style.width=((agg.naoIni/total)*100)+'%'; document.getElementById('convGap').textContent=gap>0?gap.toFixed(1).replace('.',',')+' p.p.':'Meta superada'; document.getElementById('convVol').textContent=pct(agg.convVol);}
+function buildOrUpdateCharts(agg, selectedStatus){
+  const stageLabels = agg.stages.slice(0,8).map(x=>x[0]);
+  const stageVals = agg.stages.slice(0,8).map(x=>x[1]);
+  const consultorLabels = agg.consultores.slice(0,8).map(x=>x[0]);
+  const consultorVals = agg.consultores.slice(0,8).map(x=>x[1]);
+  const canalLabels = agg.canais.slice(0,8).map(x=>x[0]);
+  const canalVals = agg.canais.slice(0,8).map(x=>x[1]);
+  const linhaLabels = agg.linhas.slice(0,6).map(x=>x[0]);
+  const linhaVals = agg.linhas.slice(0,6).map(x=>x[1]);
+  const selected = selectedStatus || [...document.querySelectorAll('[data-status-btn].active')][0]?.dataset.statusBtn || 'NÃO INICIADO';
+
+  if(!stageChart){
+    stageChart = new Chart(document.getElementById('stageChart'), {
+      type:'bar',
+      data:{ labels: stageLabels, datasets:[{ data: stageVals, borderRadius:12, backgroundColor:['#dcecdc','#b7ddb7','#45a55a','#1d7a39','#0f5f2a','#cfe0d1','#a5d6a7','#7cb342'] }]},
+      options: commonBar
+    });
+
+    monthChart = new Chart(document.getElementById('monthChart'), {
+      type:'line',
+      data:{ labels: DATA.funilData.months.labels, datasets:[{ data: agg.monthVals, borderColor:'#2f8f3a', backgroundColor:'rgba(47,143,58,.14)', fill:true, tension:.35, pointRadius:4, pointHoverRadius:5 }]},
+      options: commonBar
+    });
+
+    consultorChart = new Chart(document.getElementById('consultorChart'), {
+      type:'bar',
+      data:{ labels: consultorLabels, datasets:[{ data: consultorVals, backgroundColor:'#45a55a', borderRadius:10 }]},
+      options: horizontalBar
+    });
+
+    canalChart = new Chart(document.getElementById('canalChart'), {
+      type:'bar',
+      data:{ labels: canalLabels, datasets:[{ data: canalVals, backgroundColor:'#7fc96a', borderRadius:10 }]},
+      options: commonBar
+    });
+
+    linhaChart = new Chart(document.getElementById('linhaChart'), {
+      type:'bar',
+      data:{ labels: linhaLabels, datasets:[{ data: linhaVals, backgroundColor:'#1d7a39', borderRadius:10 }]},
+      options:{ ...commonBar, plugins:{ legend:{display:false}, tooltip:{ callbacks:{ label:(ctx)=>' '+fmtTon(ctx.parsed.y) } } } }
+    });
+
+    statusDetailChart = new Chart(document.getElementById('statusDetailChart'), {
+      type:'bar',
+      data:{
+        labels: DATA.funilData.months.labels,
+        datasets:[
+          { type:'bar', data: agg.statusSeries[selected], backgroundColor: STATUS_COLORS[selected], borderRadius:10 },
+          { type:'line', data: trendArray(agg.statusSeries[selected]), borderColor:'#0f5f2a', borderWidth:2, tension:.35, pointRadius:3, fill:false }
+        ]
+      },
+      options:{
+        responsive:true,
+        maintainAspectRatio:false,
+        plugins:{ legend:{display:false} },
+        scales:{ x:{ grid:{display:false} }, y:{ beginAtZero:true, grid:{ color:'rgba(15,95,42,.08)' } } }
+      }
+    });
+  } else {
+    stageChart.data.labels = stageLabels;
+    stageChart.data.datasets[0].data = stageVals;
+    stageChart.update();
+
+    monthChart.data.datasets[0].data = agg.monthVals;
+    monthChart.update();
+
+    consultorChart.data.labels = consultorLabels;
+    consultorChart.data.datasets[0].data = consultorVals;
+    consultorChart.update();
+
+    canalChart.data.labels = canalLabels;
+    canalChart.data.datasets[0].data = canalVals;
+    canalChart.update();
+
+    linhaChart.data.labels = linhaLabels;
+    linhaChart.data.datasets[0].data = linhaVals;
+    linhaChart.update();
+
+    statusDetailChart.data.datasets[0].data = agg.statusSeries[selected];
+    statusDetailChart.data.datasets[0].backgroundColor = STATUS_COLORS[selected];
+    statusDetailChart.data.datasets[1].data = trendArray(agg.statusSeries[selected]);
+    statusDetailChart.update();
+  }
+
+  document.getElementById('statusDetailPill').textContent = selected.charAt(0)+selected.slice(1).toLowerCase();
+  renderTopClientes(agg.clientes);
+}
+
+function refreshFunil(selectedStatus){const agg=aggregateFunil(getFilteredFunilRows()); updateGauge(agg); buildOrUpdateCharts(agg, selectedStatus);}
+fillFunilFilters();
+document.getElementById('limparFiltros').addEventListener('click',(e)=>{e.preventDefault();clearFunilFilters();});
+document.querySelectorAll('[data-status-btn]').forEach(btn=>btn.addEventListener('click',()=>{document.querySelectorAll('[data-status-btn]').forEach(b=>b.classList.remove('active'));btn.classList.add('active');document.getElementById('filtroStatus').value=btn.dataset.statusBtn;refreshFunil(btn.dataset.statusBtn);}));
+['filtroConsultora','filtroDataCotacao','filtroLinha','filtroEtapa','filtroStatus'].forEach(id=>document.getElementById(id).addEventListener('change', ()=>refreshFunil()));
+clearFunilFilters();
+
+window.novosMonthChart = new Chart(document.getElementById('novosMonthChart'),{type:'bar',data:{labels:DATA.novosData.months.labels,datasets:[{data:DATA.novosData.months.values,backgroundColor:'#45a55a',borderRadius:10}]},options:commonBar});
+window.novosConsultorChart = new Chart(document.getElementById('novosConsultorChart'),{type:'bar',data:{labels:DATA.novosData.consultor.labels,datasets:[{data:DATA.novosData.consultor.values,backgroundColor:'#2f8f3a',borderRadius:10}]},options:horizontalBar});
+window.soloStatusChart = new Chart(document.getElementById('soloStatusChart'),{type:'doughnut',data:{labels:DATA.soloData.status.labels,datasets:[{data:DATA.soloData.status.values,backgroundColor:['#179c52','#d5a100','#d64c4f','#7fc96a','#d8e7da'],borderWidth:0}]},options:donutOpts});
+window.soloMonthChart = new Chart(document.getElementById('soloMonthChart'),{type:'bar',data:{labels:DATA.soloData.months.labels,datasets:[{data:DATA.soloData.months.values,backgroundColor:'#45a55a',borderRadius:10}]},options:commonBar});
+window.soloRespChart = new Chart(document.getElementById('soloRespChart'),{type:'bar',data:{labels:DATA.soloData.resp.labels,datasets:[{data:DATA.soloData.resp.values,backgroundColor:'#2f8f3a',borderRadius:10}]},options:horizontalBar});
+window.soloProdChart = new Chart(document.getElementById('soloProdChart'),{type:'bar',data:{labels:DATA.soloData.prod.labels,datasets:[{data:DATA.soloData.prod.values,backgroundColor:'#7fc96a',borderRadius:10}]},options:horizontalBar});
+window.leadMonthChart = new Chart(document.getElementById('leadMonthChart'),{type:'bar',data:{labels:DATA.leadsData.months.labels,datasets:[{data:DATA.leadsData.months.values,backgroundColor:'#45a55a',borderRadius:10}]},options:commonBar});
+window.leadStatusChart = new Chart(document.getElementById('leadStatusChart'),{type:'doughnut',data:{labels:DATA.leadsData.status.labels,datasets:[{data:DATA.leadsData.status.values,backgroundColor:['#7fc96a','#179c52'],borderWidth:0}]},options:donutOpts});
+window.leadCanalChart = new Chart(document.getElementById('leadCanalChart'),{type:'bar',data:{labels:DATA.leadsData.canal.labels,datasets:[{data:DATA.leadsData.canal.values,backgroundColor:'#2f8f3a',borderRadius:10}]},options:horizontalBar});
+window.leadRespChart = new Chart(document.getElementById('leadRespChart'),{type:'bar',data:{labels:DATA.leadsData.resp.labels,datasets:[{data:DATA.leadsData.resp.values,backgroundColor:'#7fc96a',borderRadius:10}]},options:horizontalBar});
+
+function titleCaseName(v){ return String(v||'').toLowerCase().split(' ').filter(Boolean).map(s=>s.charAt(0).toUpperCase()+s.slice(1)).join(' '); }
+function monthAbbrPtFromDateValues(values){
+  const map={1:'Jan',2:'Fev',3:'Mar',4:'Abr',5:'Mai',6:'Jun',7:'Jul',8:'Ago',9:'Set',10:'Out',11:'Nov',12:'Dez'};
+  const counts={};
+  values.forEach(v=>{
+    if(!v) return;
+    const d = new Date(v);
+    if(!isNaN(d)) counts[d.getMonth()+1]=(counts[d.getMonth()+1]||0)+1;
+  });
+  const keys=Object.keys(counts).map(Number).sort((a,b)=>a-b);
+  return {labels:keys.map(k=>map[k]), values:keys.map(k=>counts[k])};
+}
+function parseFunilWorkbook(wb){
+  const ws = wb.Sheets['FUNIL 2026'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {defval:''}).filter(r=>r['CLIENTE']);
+  const monthKeys=['jan/26','fev/26','mar/26','abr/26','mai/26','jun/26','jul/26','ago/26','set/26','out/26','nov/26','dez/26'];
+  const monthLabels=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+  const normStatus=s=>{ s=String(s||'').toUpperCase().trim(); if(s.includes('FECH')) return 'FECHADO'; if(s.includes('PERD')) return 'PERDIDO'; if(s.includes('ANDAMENTO')) return 'EM ANDAMENTO'; if(s.includes('NÃO')||s.includes('NAO')||s.includes('INICI')) return 'NÃO INICIADO'; return s||'NÃO INICIADO'; };
+  const parsed=rows.map(r=>({
+    consultora:String(r['ESP. VENDAS | CONSULTOR INTERNO']||'NÃO INFORMADO').replaceAll('_',' '),
+    dataCotacao:r['DT INÍCIO COTAÇÃO'] ? new Date(r['DT INÍCIO COTAÇÃO']).toISOString().slice(0,10) : '',
+    linha:String(r['LINHA']||'NÃO INFORMADO'),
+    etapa:String(r['ETAPAS DO FUNIL']||'NÃO INFORMADO'),
+    status:normStatus(r['STATUS']),
+    mes:String(r['MÊS INÍCIO COTAÇÃO']||'').toLowerCase().trim(),
+    canal:String(r['CANAL']||'NÃO INFORMADO'),
+    cliente:String(r['CLIENTE']||'NÃO INFORMADO'),
+    volCotado:Number(r['VOLUME COTADO']||0),
+    volFechado:Number(r['VOLUME FECHADO']||0),
+  }));
+  const countBy=(key)=>Object.entries(parsed.reduce((a,r)=>(a[r[key]]=(a[r[key]]||0)+1,a),{})).sort((a,b)=>b[1]-a[1]);
+  const sumBy=(key,val)=>Object.entries(parsed.reduce((a,r)=>(a[r[key]]=(a[r[key]]||0)+Number(r[val]||0),a),{})).sort((a,b)=>b[1]-a[1]);
+  const total=parsed.length, fechados=parsed.filter(r=>r.status==='FECHADO').length, em_andamento=parsed.filter(r=>r.status==='EM ANDAMENTO').length, nao_iniciado=parsed.filter(r=>r.status==='NÃO INICIADO').length, perdido=parsed.filter(r=>r.status==='PERDIDO').length;
+  const cotado=parsed.reduce((a,r)=>a+r.volCotado,0), fechado_volume=parsed.reduce((a,r)=>a+r.volFechado,0);
+  const conv=total?(fechados/total)*100:0, conv_vol=cotado?(fechado_volume/cotado)*100:0;
+  const canais=countBy('canal'), consultor=countBy('consultora'), linhas=sumBy('linha','volCotado'), stages=countBy('etapa');
+  const monthVals=monthKeys.map(m=>parsed.filter(r=>r.mes===m).length);
+  const topClientes = Object.values(parsed.reduce((a,r)=>{ a[r.cliente]=a[r.cliente]||{CLIENTE:r.cliente,'VOLUME COTADO':0,'VOLUME FECHADO':0}; a[r.cliente]['VOLUME COTADO']+=r.volCotado; a[r.cliente]['VOLUME FECHADO']+=r.volFechado; return a; },{})).sort((a,b)=>b['VOLUME COTADO']-a['VOLUME COTADO']).slice(0,10);
+  return {
+    rows:parsed,
+    metrics:{total,fechados,em_andamento,nao_iniciado,perdido,cotado,fechado_volume,conv,conv_vol},
+    data:{
+      months:{labels:monthLabels, values:monthVals},
+      stages:{labels:stages.map(x=>x[0]), values:stages.map(x=>x[1])},
+      consultor:{labels:consultor.slice(0,8).map(x=>x[0]), values:consultor.slice(0,8).map(x=>x[1])},
+      linhas:{labels:linhas.slice(0,6).map(x=>x[0]), values:linhas.slice(0,6).map(x=>x[1])},
+      canais:{labels:canais.map(x=>x[0]), values:canais.map(x=>x[1])},
+      top_clientes:topClientes,
+      top_month:{label:monthLabels[monthVals.indexOf(Math.max(...monthVals))]||'-', value:Math.max(...monthVals,0)},
+      top_linha:{label:linhas[0]?.[0]||'-', value:linhas[0]?.[1]||0},
+      top_canal:{label:canais[0]?.[0]||'-', value:canais[0]?.[1]||0},
+      top_consultor:{label:consultor[0]?.[0]||'-', value:consultor[0]?.[1]||0}
+    }
+  };
+}
+function parseNovosWorkbook(wb){
+  const ws = wb.Sheets['Clientes Cockpit'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {defval:''}).filter(r=>String(r['Codigo']||'').toLowerCase()!=='codigo');
+  const allowed=new Set(['THALIA APARECIDA BATISTA','SEMIRAMIS DE OLIVEIRA','PAULA CAETANO ALMEIDA LEAL']);
+  const base=rows.filter(r=>allowed.has(String(r['Esp. Vendas']||'').toUpperCase().trim()));
+  const monthOrder=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+  const monthLabels=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+  const months=monthOrder.map(m=>base.filter(r=>String(r['Mês']||'').toLowerCase().trim()===m).length);
+  const consultorEntries=Object.entries(base.reduce((a,r)=>{const k=titleCaseName(r['Esp. Vendas']); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  return {
+    metrics:{
+      total:base.length,
+      top_consultor:consultorEntries[0]?.[0]||'-',
+      top_consultor_qtd:consultorEntries[0]?.[1]||0,
+      top_month:{label:monthLabels[months.indexOf(Math.max(...months))]||'-', value:Math.max(...months,0)}
+    },
+    data:{
+      months:{labels:monthLabels, values:months},
+      consultor:{labels:consultorEntries.map(x=>x[0]), values:consultorEntries.map(x=>x[1])}
+    }
+  };
+}
+function parseSoloWorkbook(wb){
+  const ws = wb.Sheets['Registro'] || wb.Sheets[wb.SheetNames[0]];
+  let rows = XLSX.utils.sheet_to_json(ws, {defval:''});
+  if(rows.length && rows[0]['Cliente']==='Cliente') rows = rows.slice(1);
+  rows = rows.filter(r=>r['Cliente']);
+  const month = monthAbbrPtFromDateValues(rows.map(r=>r['Data da Análise']));
+  const statusEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Status da Venda (Em andamento/Fechada/Perdida)']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const respEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Consultor(a)']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const prodEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['Produto Recomendado']||'NÃO INFORMADO'); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  return {
+    metrics:{
+      total:rows.length,
+      concluidas:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('FECH')).length,
+      em_andamento:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('ANDAMENTO')).length,
+      perdidas:rows.filter(r=>String(r['Status da Venda (Em andamento/Fechada/Perdida)']).toUpperCase().includes('PERD')).length,
+      produto_top:prodEntries[0]?.[0]||'-',
+      produto_top_qtd:prodEntries[0]?.[1]||0
+    },
+    data:{
+      months:month,
+      status:{labels:statusEntries.map(x=>x[0]), values:statusEntries.map(x=>x[1])},
+      resp:{labels:respEntries.map(x=>x[0]), values:respEntries.map(x=>x[1])},
+      prod:{labels:prodEntries.map(x=>x[0]), values:prodEntries.map(x=>x[1])}
+    }
+  };
+}
+function parseLeadsWorkbook(wb){
+  const ws = wb.Sheets['Planilha1'] || wb.Sheets[wb.SheetNames[0]];
+  let rows = XLSX.utils.sheet_to_json(ws, {defval:''});
+  if(rows.length && rows[0]['Nº']==='Nº') rows = rows.slice(1);
+  rows = rows.filter(r=>r['Nº']);
+  rows.forEach(r=>{ if(String(r['CONSULTOR ']||'').trim().toUpperCase()==='MADU') r['CONSULTOR ']='Thalia'; });
+  const month = monthAbbrPtFromDateValues(rows.map(r=>r['DATA DO CONTATO']));
+  const statusEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['NEGÓCIO FECHADO']||'').trim().toUpperCase()==='SIM' ? 'Convertido' : 'Em aberto'; a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const canalEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['CANAL ']||'NÃO INFORMADO').trim(); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const respEntries = Object.entries(rows.reduce((a,r)=>{const k=String(r['CONSULTOR ']||'NÃO INFORMADO').trim(); a[k]=(a[k]||0)+1; return a;},{})).sort((a,b)=>b[1]-a[1]);
+  const quentes = rows.filter(r=>/COTAÇÃO|RETORNO|INTERESSE/i.test(String(r['OBSERVAÇÕES DO CONTATO FEITO']||''))).length;
+  const convertidos = rows.filter(r=>String(r['NEGÓCIO FECHADO']||'').trim().toUpperCase()==='SIM').length;
+  return {
+    metrics:{
+      total:rows.length,
+      quentes,
+      convertidos,
+      abertos:rows.length-convertidos,
+      top_canal:canalEntries[0]?.[0]||'-',
+      top_canal_qtd:canalEntries[0]?.[1]||0
+    },
+    data:{
+      months:month,
+      status:{labels:statusEntries.map(x=>x[0]), values:statusEntries.map(x=>x[1])},
+      canal:{labels:canalEntries.slice(0,8).map(x=>x[0]), values:canalEntries.slice(0,8).map(x=>x[1])},
+      resp:{labels:respEntries.slice(0,8).map(x=>x[0]), values:respEntries.slice(0,8).map(x=>x[1])}
+    }
+  };
+}
+const MODULE_STORAGE_PREFIX='painel-vendas-internas::module::';
+function getModuleStorageKey(module){ return MODULE_STORAGE_PREFIX + module; }
+function arrayBufferToBase64(buffer){ let binary=''; const bytes=new Uint8Array(buffer); const chunk=0x8000; for(let i=0;i<bytes.length;i+=chunk){ binary+=String.fromCharCode(...bytes.subarray(i,i+chunk)); } return btoa(binary); }
+function base64ToUint8Array(base64){ const binary=atob(base64); const bytes=new Uint8Array(binary.length); for(let i=0;i<binary.length;i++){ bytes[i]=binary.charCodeAt(i); } return bytes; }
+function persistWorkbookForModule(module, fileName, buffer){ try{ localStorage.setItem(getModuleStorageKey(module), JSON.stringify({ fileName:fileName||'planilha.xlsx', savedAt:new Date().toISOString(), base64:arrayBufferToBase64(buffer) })); }catch(err){ console.warn('Não foi possível salvar a planilha localmente.', err); } }
+function restorePersistedModuleWorkbooks(){ ['funil','novos','solo','leads','ocorrencias'].forEach(module=>{ try{ const raw=localStorage.getItem(getModuleStorageKey(module)); if(!raw) return; const saved=JSON.parse(raw); if(!saved?.base64) return; const bytes=base64ToUint8Array(saved.base64); const wb=XLSX.read(bytes,{type:'array', cellDates:true}); processWorkbookUpload(module, wb, {persist:false}); }catch(err){ console.warn('Não foi possível restaurar a última planilha do módulo ' + module + '.', err); } }); }
+
+function updateHomeModuleCard(module, values){
+  const card=document.querySelector(`.home-card[data-open="${module}"]`);
+  if(!card) return;
+  const strongs=card.querySelectorAll('.home-metric strong');
+  values.forEach((v,i)=>{ if(strongs[i]) strongs[i].textContent=v; });
+}
+function renderHomeSummary(){
+  updateHomeModuleCard('funil', [pct(DATA.funilMetrics.conv), DATA.funilMetrics.fechados, DATA.funilData.top_canal.label]);
+  updateHomeModuleCard('novos', [DATA.novosMetrics.total, DATA.novosMetrics.mar ?? DATA.novosMetrics.top_month.value, (DATA.novosMetrics.top_consultor||'-').split(' ')[0]]);
+  updateHomeModuleCard('solo', [DATA.soloMetrics.total, DATA.soloMetrics.em_andamento, DATA.soloMetrics.produto_top]);
+  updateHomeModuleCard('leads', [DATA.leadsMetrics.total, DATA.leadsMetrics.convertidos, DATA.leadsMetrics.top_canal]);
+  const side=document.querySelectorAll('.home-side-card');
+  if(side[0]) side[0].querySelector('.v').textContent=pct(DATA.funilMetrics.conv);
+  if(side[1]) side[1].querySelector('.v').textContent=DATA.leadsMetrics.total;
+  if(side[2]) side[2].querySelector('.v').textContent=DATA.novosMetrics.total;
+  if(side[3]) side[3].querySelector('.v').textContent=DATA.soloMetrics.total;
+}
+function applyFunilUpload(parsed){
+  DATA.funilRows = parsed.rows;
+  DATA.funilMetrics.total = parsed.metrics.total;
+  DATA.funilMetrics.fechados = parsed.metrics.fechados;
+  DATA.funilMetrics.em_andamento = parsed.metrics.em_andamento;
+  DATA.funilMetrics.nao_iniciado = parsed.metrics.nao_iniciado;
+  DATA.funilMetrics.perdido = parsed.metrics.perdido;
+  DATA.funilMetrics.cotado = parsed.metrics.cotado;
+  DATA.funilMetrics.fechado_volume = parsed.metrics.fechado_volume;
+  DATA.funilMetrics.conv = parsed.metrics.conv;
+  DATA.funilMetrics.conv_vol = parsed.metrics.conv_vol;
+  DATA.funilData = parsed.data;
+  fillFunilFilters();
+  clearFunilFilters();
+  renderHomeSummary();
+  if(document.getElementById('view-funil')?.style.display==='block'){ refreshFunil('NÃO INICIADO'); }
+}
+function applyNovosUpload(parsed){
+  Object.assign(DATA.novosMetrics, parsed.metrics);
+  DATA.novosData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-novos');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.novosMetrics.total;
+  if(kpis[1]){ kpis[1].querySelector('.value').textContent=DATA.novosMetrics.top_consultor; kpis[1].querySelector('.sub').textContent=`${DATA.novosMetrics.top_consultor_qtd} aberturas`; }
+  if(kpis[2]){ kpis[2].querySelector('.value').textContent=DATA.novosMetrics.top_month.label; kpis[2].querySelector('.sub').textContent=`${DATA.novosMetrics.top_month.value} aberturas`; }
+  if(window.novosMonthChart){ window.novosMonthChart.data.labels=DATA.novosData.months.labels; window.novosMonthChart.data.datasets[0].data=DATA.novosData.months.values; window.novosMonthChart.update(); }
+  if(window.novosConsultorChart){ window.novosConsultorChart.data.labels=DATA.novosData.consultor.labels; window.novosConsultorChart.data.datasets[0].data=DATA.novosData.consultor.values; window.novosConsultorChart.update(); }
+}
+function applySoloUpload(parsed){
+  Object.assign(DATA.soloMetrics, parsed.metrics);
+  DATA.soloData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-solo');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.soloMetrics.total;
+  if(kpis[1]) kpis[1].querySelector('.value').textContent=DATA.soloMetrics.em_andamento;
+  if(kpis[2]) kpis[2].querySelector('.value').textContent=DATA.soloMetrics.concluidas;
+  if(kpis[3]) kpis[3].querySelector('.value').textContent=DATA.soloMetrics.perdidas;
+  if(kpis[4]){ kpis[4].querySelector('.value').textContent=DATA.soloMetrics.produto_top; kpis[4].querySelector('.sub').textContent=`${DATA.soloMetrics.produto_top_qtd} análises`; }
+  if(window.soloStatusChart){ window.soloStatusChart.data.labels=DATA.soloData.status.labels; window.soloStatusChart.data.datasets[0].data=DATA.soloData.status.values; window.soloStatusChart.update(); }
+  if(window.soloMonthChart){ window.soloMonthChart.data.labels=DATA.soloData.months.labels; window.soloMonthChart.data.datasets[0].data=DATA.soloData.months.values; window.soloMonthChart.update(); }
+  if(window.soloRespChart){ window.soloRespChart.data.labels=DATA.soloData.resp.labels; window.soloRespChart.data.datasets[0].data=DATA.soloData.resp.values; window.soloRespChart.update(); }
+  if(window.soloProdChart){ window.soloProdChart.data.labels=DATA.soloData.prod.labels; window.soloProdChart.data.datasets[0].data=DATA.soloData.prod.values; window.soloProdChart.update(); }
+}
+function applyLeadsUpload(parsed){
+  Object.assign(DATA.leadsMetrics, parsed.metrics);
+  DATA.leadsData = parsed.data;
+  renderHomeSummary();
+  const root=document.getElementById('view-leads');
+  const kpis=root.querySelectorAll('.kpi');
+  if(kpis[0]) kpis[0].querySelector('.value').textContent=DATA.leadsMetrics.total;
+  if(kpis[1]) kpis[1].querySelector('.value').textContent=DATA.leadsMetrics.quentes;
+  if(kpis[2]) kpis[2].querySelector('.value').textContent=DATA.leadsMetrics.convertidos;
+  if(kpis[3]) kpis[3].querySelector('.value').textContent=DATA.leadsMetrics.abertos;
+  if(kpis[4]){ kpis[4].querySelector('.value').textContent=DATA.leadsMetrics.top_canal; kpis[4].querySelector('.sub').textContent=`${DATA.leadsMetrics.top_canal_qtd} leads`; }
+  if(window.leadMonthChart){ window.leadMonthChart.data.labels=DATA.leadsData.months.labels; window.leadMonthChart.data.datasets[0].data=DATA.leadsData.months.values; window.leadMonthChart.update(); }
+  if(window.leadStatusChart){ window.leadStatusChart.data.labels=DATA.leadsData.status.labels; window.leadStatusChart.data.datasets[0].data=DATA.leadsData.status.values; window.leadStatusChart.update(); }
+  if(window.leadCanalChart){ window.leadCanalChart.data.labels=DATA.leadsData.canal.labels; window.leadCanalChart.data.datasets[0].data=DATA.leadsData.canal.values; window.leadCanalChart.update(); }
+  if(window.leadRespChart){ window.leadRespChart.data.labels=DATA.leadsData.resp.labels; window.leadRespChart.data.datasets[0].data=DATA.leadsData.resp.values; window.leadRespChart.update(); }
+}
+function processWorkbookUpload(module, wb, options={}){
+  if(module==='funil') applyFunilUpload(parseFunilWorkbook(wb));
+  else if(module==='novos') applyNovosUpload(parseNovosWorkbook(wb));
+  else if(module==='solo') applySoloUpload(parseSoloWorkbook(wb));
+  else if(module==='leads') applyLeadsUpload(parseLeadsWorkbook(wb));
+  else if(module==='ocorrencias') alert('Planilha de ocorrências carregada. O card já está preparado para a próxima integração.');
+}
+document.querySelectorAll('[data-module-upload]').forEach(btn=>{
+  btn.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    const input = document.querySelector(`[data-module-input="${btn.dataset.moduleUpload}"]`);
+    if(input) input.click();
+  });
+});
+document.querySelectorAll('[data-module-input]').forEach(input=>{
+  input.addEventListener('change', async ()=>{
+    const file=input.files && input.files[0];
+    if(!file) return;
+    const buffer=await file.arrayBuffer();
+    const wb=XLSX.read(buffer,{type:'array', cellDates:true});
+    processWorkbookUpload(input.dataset.moduleInput, wb, {persist:true});
+    persistWorkbookForModule(input.dataset.moduleInput, file.name, buffer);
+    input.value='';
+  });
+});
+restorePersistedModuleWorkbooks();
+renderHomeSummary();
+
+</script>
+</body>
+</html>
